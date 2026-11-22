@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>图解依据</title><link rel="stylesheet" href="studio.css"><style>
+main{display:block;max-width:850px;margin:auto;padding:32px 20px}h1{font-size:clamp(26px,5vw,40px)}
+article{border-top:1px solid #c9c8b8;padding:14px 0}h3,p{margin:6px 0;line-height:1.55}
+small{display:block;color:#565f54}a{color:#654022;overflow-wrap:anywhere}ul{padding-left:20px}li{margin:6px 0}
+</style></head><body><main><a href="index.html">返回三维图解</a><h1>图解依据</h1><p id="scope"></p>
+<section id="reading"></section><section id="facts"></section><p id="error" role="alert"></p></main>
+<script src="lib/three.min.js"></script><script src="product.js"></script><script src="evidence.js"></script><script>
+function add(host, tag, text) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  host.append(node);
+  return node;
+}
+function link(host, label, url) {
+  const anchor = add(host, 'a', label);
+  anchor.href = url;
+}
+try {
+  const p = window.PRODUCT, {facts, readings, sources, depths} = readStudioEvidence(p);
+  document.title = p.title + ' · 图解依据';
+  document.querySelector('#scope').textContent = [p.title, p.searchScope].filter(Boolean).join(' · ');
+  const list = document.querySelector('#reading');
+  if (readings.length) {
+    add(list, 'h2', '专利阅读与采用');
+    const counts = depths.map(d => d + ' ' + readings.filter(r => r.depth === d).length + ' 件');
+    add(list, 'p', [...counts, '采用 ' + readings.filter(r => r.used).length + ' 件'].join(' · '));
+    for (const row of readings) {
+      const entry = add(list, 'article', '');
+      link(entry, row.number, sources.get(row.source).url);
+      add(entry, 'small', row.depth + ' · 查阅于 ' + row.date);
+      add(entry, 'p', row.match);
+      add(entry, 'p', (row.used ? '采用位置：' : '未采用原因：') + row.use);
+    }
+  }
+  const section = document.querySelector('#facts');
+  if (facts.size) add(section, 'h2', '逐条核对');
+  for (const fact of facts.values()) {
+    const entry = add(section, 'article', '');
+    entry.id = fact.id;
+    add(entry, 'small', [fact.status, fact.purpose, fact.id + ' / r' + fact.revision].filter(Boolean).join(' · '));
+    add(entry, 'h3', fact.text);
+    if (fact.limit) add(entry, 'p', fact.limit);
+    if (fact.links.length) {
+      const refs = add(entry, 'ul', '');
+      for (const [label, url] of fact.links) link(add(refs, 'li', ''), label, url);
+    }
+  }
+} catch (err) {
+  document.querySelector('#error').textContent = '资料检查失败。' + err.message;
+}
+</script></body></html>

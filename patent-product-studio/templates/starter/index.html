@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>结构图谱</title><link rel="stylesheet" href="studio.css"><script src="films.js"></script></head>
+<body><header class="bar"><div class="identity"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span>结构图谱</div><span class="bar-sub">产品拆解与工作原理</span><button id="openSources" class="sourcebtn">资料与精度 ↗</button></header>
+<main><div class="heading"><div><div id="category" class="category"></div><h1 id="title"></h1></div></div>
+<div class="workspace"><section class="viewport" aria-label="三维观察窗口"><div class="stageHead"><span class="liveDot"></span><span id="stageName"></span></div><div id="scene" tabindex="0" aria-label="拖动或使用方向键旋转，滚轮、双指或加减键缩放"></div>
+<div id="fallback" hidden role="alert"></div><div class="viewtools"><button id="plus" aria-label="放大">＋</button><button id="minus" aria-label="缩小">−</button><button id="reset" aria-label="复位视角">⟲</button></div>
+<div class="stageFoot">拖动旋转 · 滚轮或双指缩放</div><div class="filmtext" id="filmtext"><div id="filmKicker"></div><h2 id="filmTitle"></h2><p id="filmDesc"></p><div id="filmSource"></div><figure id="filmPlate" hidden><img alt=""><figcaption></figcaption></figure></div><div class="filmfoot"><span id="filmProduct"></span><span id="filmCount"></span></div></section>
+<aside class="controlpanel"><div class="tabs" role="group" aria-label="观看方式"><button data-mode="whole">整机</button><button data-mode="explode">拆解</button><button data-mode="work">原理</button></div>
+<div class="panelBody"><h2 id="modeTitle"></h2><p id="modeText" class="description"></p><div id="actionZone"><div class="controlRow"><button class="secondary" id="play"></button><output id="value" class="readout"></output></div><div class="rangeRow"><input type="range" id="slider" min="0" max="100" value="0" aria-label="动作或分解进度"></div></div>
+<section id="study" hidden></section><div class="divider"></div><h3>部件与依据</h3><div id="parts"></div><div id="partInfo" aria-live="polite"></div></div></aside></div>
+<footer><span id="accuracy"></span><a id="evidenceLink" href="evidence.html" hidden>核对图解依据 ↗</a><a data-single-film hidden>观看三维短片 ↗</a></footer></main>
+<dialog id="sources"><div class="dialoghead"><div class="category">资料与精度</div><button id="closeSources" aria-label="关闭">×</button></div><h2>模型依据</h2><p id="basis"></p><div id="sourceList"></div></dialog>
+<script src="lib/three.min.js"></script><script src="product.js"></script><script src="evidence.js"></script><script src="study.js"></script><script src="viewer.js"></script><script>
+if (window.productFilms?.single) {
+  for (const link of document.querySelectorAll('[data-single-film]')) {
+    link.href = window.productFilms.single;
+    link.hidden = false;
+  }
+}
+</script></body></html>

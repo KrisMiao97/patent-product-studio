@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#f5f2eb"><title>AeroPress Original · 结构图谱</title><link rel="stylesheet" href="studio.css"><script src="films.js"></script></head>
+<body>
+<header class="bar"><div class="identity"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span>结构图谱</div><span class="bar-sub">专利产品图解</span><button id="openSources" class="sourcebtn">资料与精度 <span>↗</span></button></header>
+<main><div class="heading"><div><div class="category">手动咖啡器具 <span>/</span> 结构研究</div><h1>AeroPress <em>Original</em></h1></div><p>爱乐压经典款<span>手动压滤咖啡器</span></p></div>
+<div class="workspace">
+<section class="viewport" aria-label="交互三维视图" id="viewport">
+<div class="stageHead"><span class="liveDot"></span><span id="stageName">整机视图</span></div>
+<div id="scene" tabindex="0" aria-label="产品三维模型，可用方向键旋转，加减键缩放"></div>
+<div id="annotations" aria-hidden="true"></div>
+<div id="fallback" hidden>此浏览器未能开启三维显示。<a data-single-film hidden>观看同一模型的动画 ↗</a></div>
+<div class="viewtools"><button id="zoomIn" title="放大" aria-label="放大">＋</button><button id="zoomOut" title="缩小" aria-label="缩小">−</button><button id="resetCam" title="复位视角" aria-label="复位视角">⟲</button></div>
+<div class="stageFoot"><span class="mouseIcon" aria-hidden="true"></span>拖动旋转 <b>·</b> 滚轮或双指缩放</div>
+<div class="filmtext" id="filmtext"><div id="filmKicker"></div><h2 id="filmTitle"></h2><p id="filmDesc"></p><div id="filmSource"></div><figure id="filmPlate" hidden><img alt=""><figcaption></figcaption></figure></div>
+<div class="filmfoot"><span>AeroPress Original　·　压缩幅度、流速与时序为示意</span><span id="filmCount"></span></div></section>
+<aside class="controlpanel"><div class="tabs" role="group" aria-label="观看方式"><button data-mode="whole" aria-pressed="true">整机</button><button data-mode="explode" aria-pressed="false">拆解</button><button data-mode="work" aria-pressed="false">原理</button></div>
+<div class="panelBody"><div class="subline"><span class="accentline"></span><span id="modeLabel">整机观察</span></div><h2 id="modeTitle"></h2><p class="description" id="modeText"></p><div id="actionZone"></div>
+<section id="study" hidden></section><div class="divider"></div><div class="listHead"><h3>核心部件</h3><small>选择查看</small></div>
+<div id="parts" role="group" aria-label="部件"></div>
+<div id="partInfo" aria-live="polite"></div></div>
+</aside></div>
+<footer><span>基于公开资料重建 <b>·</b> 局部几何与流动为示意</span><a data-single-film hidden>观看三维短片 <span>↗</span></a></footer></main>
+<dialog id="sources"><div class="dialoghead"><div class="category">模型依据</div><button id="closeSources" aria-label="关闭资料">×</button></div><h2>资料与精度</h2><p>以 Original 标准滤盖版本为对象。按厂家分件外形重建，再用公开专利核对受力、过滤和排渣过程。</p><div id="sourceList"></div><div class="notice">压筒高约 120.7 mm，六角支撑边最宽约 107.2 mm；柱塞连密封件高约 133.6 mm，顶缘宽约 83.3 mm。内部间隙、孔位、分解间距、示意杯和液体运动均为近似表达。分解视图用于观察零件关系。</div></dialog>
+<script src="lib/three.min.js"></script><script src="model.js"></script><script src="study.js"></script><script src="studies.js"></script><script src="studio.js"></script><script>
+if (window.productFilms?.single) {
+  for (const link of document.querySelectorAll('[data-single-film]')) {
+    link.href = window.productFilms.single;
+    link.hidden = false;
+  }
+}
+</script></body></html>
