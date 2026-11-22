@@ -6,7 +6,7 @@
 
 ## 安装与运行
 
-下载 [v1.5.0 通用安装包](https://github.com/KrisMiao97/patent-product-studio/releases/tag/v1.5.0)，或将本仓库的 [patent-product-studio 目录](patent-product-studio/)整体放入支持 Agent Skills 的宿主。Python 3.9+ 可生成示例。生成后双击生成目录中的 index.html，在支持 WebGL 的浏览器中操作。
+下载 [v1.5.0 通用安装包](https://raw.githubusercontent.com/KrisMiao97/patent-product-studio/62fe021b917a448d4980dd0e9dde599b25f29d30/downloads/patent-product-studio-v1.5.0.zip)，或将本仓库的 [patent-product-studio 目录](patent-product-studio/)整体放入支持 Agent Skills 的宿主。Python 3.9+ 可生成示例。生成后双击生成目录中的 index.html，在支持 WebGL 的浏览器中操作。
 
 ```sh
 cd patent-product-studio
