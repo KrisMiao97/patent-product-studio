@@ -1,12 +1,12 @@
 # 专利产品三维图解
 
-当前版本 · **v1.5.0**
+当前版本 · **v1.6.7**
 
 将产品型号的公开资料制作成可旋转、分件拆解的离线网页，可比较配件和工况。已加入关键结构粗模验收和几何、动作分项核查。
 
 ## 安装与运行
 
-下载 [v1.5.0 通用安装包](https://raw.githubusercontent.com/KrisMiao97/patent-product-studio/62fe021b917a448d4980dd0e9dde599b25f29d30/downloads/patent-product-studio-v1.5.0.zip)，或将本仓库的 [patent-product-studio 目录](patent-product-studio/)整体放入支持 Agent Skills 的宿主。Python 3.9+ 可生成示例。生成后双击生成目录中的 index.html，在支持 WebGL 的浏览器中操作。
+下载 [v1.6.7 通用安装包](https://raw.githubusercontent.com/KrisMiao97/patent-product-studio/main/downloads/patent-product-studio-v1.6.7.zip)，或将本仓库的 [patent-product-studio 目录](patent-product-studio/)整体放入支持 Agent Skills 的宿主。Python 3.9+ 可生成示例。生成后打开脚本打印的三维图解 HTML，在支持 WebGL 的浏览器中操作。
 
 ```sh
 cd patent-product-studio
@@ -19,4 +19,8 @@ python scripts/new_project.py demo --example compare
 
 ## 本版更新
 
-加入按当前任务缺口触发的四个 Skill 互推和智慧芽 MCP 使用条件。
+- 验收先报告已确认的硬错误。原图和视觉复核分别记录。
+- 单品最终验收拦截缺少部件归属的标注。历史包普通诊断保留读取能力，并提示未绑定的标注。
+- 工作态支持端面接触、径向刮板、轴向退出和标注偏移检查。最终放行要求原图对照和结构化视觉复核。
+
+历史下载仍可用。[v1.5.0 通用安装包](downloads/patent-product-studio-v1.5.0.zip)

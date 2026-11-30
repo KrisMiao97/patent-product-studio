@@ -148,8 +148,10 @@ function makePress(host) {
   function column(obj,base,top){obj.scale.y=Math.max(.02,top-base);obj.position.y=(base+top)/2;}
   let width=1,height=1;
   const state={yaw:.34,pitch:.19,zoom:1,mode:'whole',explosion:0,progress:0};
+  const partFilter=window.studioPartFilter(scene);
   function size(){const w=Math.max(1,host.clientWidth),h=Math.max(1,host.clientHeight);if(w===width&&h===height)return;width=w;height=h;renderer.setSize(w,h,false);}
   function draw(s=state){
+    partFilter.restore();
     const e=clamp(s.explosion),w=s.mode==='work', t=clamp(s.progress);
     const press=phase(t,.12,.70), removeCup=phase(t,.73,.81), capAway=phase(t,.82,.91), eject=phase(t,.91,1);
     const lift=phase(e,0,.57), detach=phase(e,.50,1), basket=phase(e,.20,.70);
@@ -192,10 +194,10 @@ function makePress(host) {
     camera.updateProjectionMatrix();
     const look=v(w&&capAway>.01?11*capAway:0,targetY,0);
     const yaw=s.yaw,pitch=s.pitch,rad=650;
-    camera.position.copy(look).add(v(Math.sin(yaw)*Math.cos(pitch)*rad,Math.sin(pitch)*rad,Math.cos(yaw)*Math.cos(pitch)*rad));
-    camera.lookAt(look);camera.updateMatrixWorld();scene.updateMatrixWorld(true);
+    window.studioOrbit(camera,look,yaw,pitch,rad);camera.updateMatrixWorld();scene.updateMatrixWorld(true);
+    partFilter.apply();
     renderer.render(scene,camera);
-    return {sealY,liquidSurface,puckY:puck.position.y,capY:groups.cap.position.y,paperY:groups.paper.position.y,plungerY:groups.plunger.position.y,capAway};
+    return {sealY,liquidSurface,puckY:puck.position.y,capY:groups.cap.position.y,paperY:groups.paper.position.y,plungerY:groups.plunger.position.y,capAway,targetY};
   }
   const anchors={plunger:[27,114,0],seal:[24,3,1],chamber:[29,75,0],paper:[27,-1,0],cap:[30,-2,4]};
   function project(point,parent){const p=v(...point);if(parent)parent.localToWorld(p);p.project(camera);return{x:(p.x+1)*width/2,y:(1-p.y)*height/2};}
@@ -212,5 +214,5 @@ function makePress(host) {
     return null;
   }
   size();draw();
-  return {state,draw,size,anchor,project,pick,canvas:renderer.domElement,clamp,ease,phase};
+  return {state,draw,size,anchor,project,pick,canvas:renderer.domElement,clamp,ease,phase,partFilter,camera};
 }

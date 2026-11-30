@@ -23,6 +23,9 @@
   window.PRODUCT_COMPARISON = {
     title:'同一只爱乐压，怎么看流路？',product:'AEROPRESS ORIGINAL',
     duration:30,detailLabel:'滤盖特写',build:makeComparisonPress,
+    allowedContacts:[['chamber','plunger'],['chamber','seal'],['chamber','paper'],
+      {parts:['chamber','cap'],maxDepth:17}, {parts:['plunger','seal'],maxDepth:16},
+      {parts:['paper','cap'],maxDepth:2}],
     variants:{standard:{title:'标准滤盖'},control:{title:'Flow Control'}},
     conditions:{
       cycle:{label:'同为正置，使用标准纸滤'},

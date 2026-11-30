@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#f2f1e9"><title>产品三维对比</title><link rel="stylesheet" href="compare.css"><script defer src="lib/three.min.js"></script><script defer src="model.js"></script><script defer src="comparison-data.js"></script><script defer src="compare.js"></script><script src="films.js"></script></head>
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#f2f1e9"><title>产品三维对比</title><link rel="stylesheet" href="compare.css"><script defer src="lib/three.min.js"></script><script defer src="parts-lib.js"></script><script defer src="pins.js"></script><script defer src="audit.js"></script><script defer src="inspection.js"></script><script defer src="model.js"></script><script defer src="comparison-data.js"></script><script defer src="evidence.js"></script><script defer src="compare.js"></script><script src="films.js"></script></head>
 <body><header><div class="wrap bar"><span id="productLabel" class="wordmark"></span><a href="#evidence">资料与建模依据 ↓</a><a id="filmLink" hidden>观看并排短片 ↗</a></div></header>
 <main class="wrap">
 <section class="intro"><h1 id="title"></h1><p id="description"></p></section>
@@ -12,5 +12,5 @@
 <div class="transport"><button id="play">同步播放</button><label for="scrub" class="sr">演示进度</label><input id="scrub" type="range" min="0" max="30" step=".04" value="4"><output id="clock">04.0 / 30 s</output></div>
 <div id="chapters" class="jump" aria-label="定位到关键阶段"></div>
 <noscript>启用 JavaScript 后可查看三维对比。</noscript><p id="fallback" hidden>当前浏览器无法显示三维模型。</p>
-<section class="references" id="evidence"><h2>资料与建模依据</h2><div class="sourceGrid" id="sourceGrid"></div></section>
+<section class="references" id="evidence"><h2>资料与建模依据</h2><div class="sourceGrid" id="sourceGrid"></div><section id="reading" hidden></section></section>
 </main></body></html>

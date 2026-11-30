@@ -42,6 +42,11 @@ try {
     add(entry, 'small', [fact.status, fact.purpose, fact.id + ' / r' + fact.revision].filter(Boolean).join(' · '));
     add(entry, 'h3', fact.text);
     if (fact.limit) add(entry, 'p', fact.limit);
+    if (fact.assumed?.length) {
+      add(entry, 'h4', '影响答案的演示假设');
+      const assumed = add(entry, 'ul', '');
+      for (const detail of fact.assumed) add(assumed, 'li', detail);
+    }
     if (fact.links.length) {
       const refs = add(entry, 'ul', '');
       for (const [label, url] of fact.links) link(add(refs, 'li', ''), label, url);

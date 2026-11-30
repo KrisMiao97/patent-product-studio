@@ -21,11 +21,11 @@
 </aside></div>
 <footer><span>基于公开资料重建 <b>·</b> 局部几何与流动为示意</span><a data-single-film hidden>观看三维短片 <span>↗</span></a></footer></main>
 <dialog id="sources"><div class="dialoghead"><div class="category">模型依据</div><button id="closeSources" aria-label="关闭资料">×</button></div><h2>资料与精度</h2><p>以 Original 标准滤盖版本为对象。按厂家分件外形重建，再用公开专利核对受力、过滤和排渣过程。</p><div id="sourceList"></div><div class="notice">压筒高约 120.7 mm，六角支撑边最宽约 107.2 mm；柱塞连密封件高约 133.6 mm，顶缘宽约 83.3 mm。内部间隙、孔位、分解间距、示意杯和液体运动均为近似表达。分解视图用于观察零件关系。</div></dialog>
-<script src="lib/three.min.js"></script><script src="model.js"></script><script src="study.js"></script><script src="studies.js"></script><script src="studio.js"></script><script>
+<script src="lib/three.min.js"></script><script src="parts-lib.js"></script><script src="inspection.js"></script><script src="model.js"></script><script src="study.js"></script><script src="studies.js"></script><script src="studio.js"></script><script>
 if (window.productFilms?.single) {
   for (const link of document.querySelectorAll('[data-single-film]')) {
     link.href = window.productFilms.single;
     link.hidden = false;
   }
 }
-</script></body></html>
+</script><script src="film-api.js"></script></body></html>

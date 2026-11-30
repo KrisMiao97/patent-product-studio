@@ -15,6 +15,7 @@ function buildLid(host, variant) {
   };
   function box(parent,key,size,position) {
     const part=new T.Mesh(new T.BoxGeometry(...size),materials[key]);
+    part.userData.part=key;
     parent.add(part);part.position.set(...position);
   }
   box(scene,'base',[112,10,85],[0,0,36]);
@@ -34,13 +35,22 @@ function buildLid(host, variant) {
   }
   function draw(pose,angle){
     pivot.rotation.x=-angle;
-    const aspect=Math.max(1,width)/Math.max(1,height), h=Math.max(80-26*pose.closeup,55/aspect)/pose.zoom;
+    const aspect=Math.max(1,width)/Math.max(1,height);
+    // At the default inspection zoom, leave room for the lid in a narrow pane.
+    const widthHalf=pose.exactOrbit ? 84-29*pose.closeup : 55;
+    const h=Math.max(80-26*pose.closeup,widthHalf/aspect)/pose.zoom;
     camera.left=-h*aspect;camera.right=h*aspect;camera.top=h;camera.bottom=-h;
     camera.near=1;camera.far=1200;camera.updateProjectionMatrix();
     const target=new T.Vector3(0,25-10*pose.closeup,25-14*pose.closeup);
-    const pitch=pose.pitch+.14;
-    camera.position.copy(target).add(new T.Vector3(Math.sin(pose.yaw)*330,Math.sin(pitch)*380,Math.cos(pose.yaw)*380));
-    camera.lookAt(target);camera.updateMatrixWorld();renderer.render(scene,camera);
+    if(pose.exactOrbit){
+      window.studioOrbit(camera,target,pose.yaw,pose.pitch,380);
+    }else{
+      const pitch=pose.pitch+.14;
+      camera.up.set(0,1,0);
+      camera.position.copy(target).add(new T.Vector3(Math.sin(pose.yaw)*330,Math.sin(pitch)*380,Math.cos(pose.yaw)*380));
+      camera.lookAt(target);
+    }
+    camera.updateMatrixWorld();renderer.render(scene,camera);
   }
   function project(coordinates){
     const v=new T.Vector3(...coordinates).project(camera);
@@ -50,5 +60,5 @@ function buildLid(host, variant) {
     scene.traverse(o=>o.geometry?.dispose());
     Object.values(materials).forEach(m=>m.dispose());renderer.dispose();renderer.forceContextLoss();renderer.domElement.remove();
   }
-  return {size,draw,project,dispose,canvas:renderer.domElement};
+  return {size,draw,project,dispose,canvas:renderer.domElement,auditRoot:scene,auditCamera:camera};
 }

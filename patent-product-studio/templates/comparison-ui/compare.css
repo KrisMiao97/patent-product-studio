@@ -23,12 +23,22 @@ body.film .model,body.film .pins{top:51px}.extraFig{margin-top:15px;font-size:13
 [hidden]{display:none!important}.presets{margin-bottom:9px}.film .presets{display:none}.panelTop span{text-align:right}.film .panelTop span{white-space:nowrap} .film .legend{max-width:43%;white-space:normal;text-align:right}@media(max-width:630px){.panelTop span{text-align:left}.presets button{font-size:11px}}
 
 .filmEvidence{margin:0}
-.film .hasEvidence{--plate-height:27vh}
-.film #pair article.hasEvidence{height:75vh}
-.film .hasEvidence .model,.film .hasEvidence .pins{bottom:calc(var(--plate-height) + 4.5vh)}
+.film .hasEvidenceSlot{--plate-height:27vh}
+.film #pair.hasFilmPlates article{height:75vh}
+.film .hasEvidenceSlot .model,.film .hasEvidenceSlot .pins{bottom:calc(var(--plate-height) + 4.5vh)}
 .film .filmEvidence{position:absolute;left:0;right:0;bottom:4.5vh;height:var(--plate-height);display:flex;align-items:center;gap:1vw;padding:.7vh 1vw;background:#fff;border-top:1px solid var(--line)}
 .filmEvidence img{height:100%;width:58%;object-fit:contain}
 .filmEvidence figcaption{flex:1;min-width:0}
 .filmEvidence strong,.filmEvidence span{display:block}
 .filmEvidence strong{font-size:1.12vw;line-height:1.45;color:var(--mint)}
 .filmEvidence span{margin-top:.65vh;font-size:1.08vw;line-height:1.55;color:var(--ink)}
+
+body.studio-clean{overflow:hidden}
+body.studio-clean header,body.studio-clean main > :not(#pair),
+body.studio-clean #pair :is(.panelTop,.panelBottom,.filmEvidence),
+body.studio-clean #pair article::before{display:none}
+body.studio-clean main.wrap{width:100vw;max-width:none}
+body.studio-clean #pair{gap:2px;margin:0}
+body.studio-clean #pair article{height:100vh;border:0;border-radius:0;background:var(--bg)}
+body.studio-clean #pair :is(.model,.pins){inset:0}
+body.studio-clean #pair .pins{opacity:0}

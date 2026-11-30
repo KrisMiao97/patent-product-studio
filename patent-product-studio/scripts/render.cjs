@@ -1,9 +1,12 @@
+const {launchBrowser,ffmpegAvailable}=require('./runtime-tools.cjs');
 /* Render a trusted local studio page using its own deterministic model timeline. */
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
+const {updateRegistry} = require('./film-index.cjs');
+const {publishFile, requireNewOutput} = require('./publish.cjs');
 
 const help = 'node render.cjs PAGE.html NEW.mp4 [--width 1600 --height 900 --fps 25 --start 0 --end seconds --comparison ID]\nSet PLAYWRIGHT_MODULE, CHROMIUM or FFMPEG to use existing tools.';
 function parse(args) {
@@ -47,12 +50,10 @@ async function confirmExit(proc) {
 
 async function main(o) {
   await fs.access(o.page);
-  try { await fs.lstat(o.out); throw Error('Output already exists: '+o.out); }
-  catch(error){if(error.code!=='ENOENT') throw error;}
-  const modulePath=process.env.PLAYWRIGHT_MODULE || require.resolve('playwright',{paths:[process.cwd(),__dirname]});
-  const {chromium}=require(modulePath);
-  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM||undefined,
-    args:['--enable-unsafe-swiftshader','--disable-background-timer-throttling']});
+  await requireNewOutput(o.out);
+  if (!ffmpegAvailable(true)) throw Error('未找到可用且支持 libx264 的 FFmpeg，可设置 FFMPEG');
+  const {browser,detail}=await launchBrowser(['--enable-unsafe-swiftshader','--disable-background-timer-throttling']);
+  if (!browser) throw Error(detail);
   const tmp=path.join(path.dirname(o.out),'.studio-'+randomUUID()+'.mp4');
   let enc;
   try {
@@ -82,22 +83,13 @@ async function main(o) {
     }
     enc.child.stdin.end();await confirmExit(enc);
     await confirmExit(ffmpeg(['-v','error','-xerror','-i',tmp,'-map','0:v:0','-f','null','-']));
-    // Same-directory hard link publishes the completed file without overwriting a concurrent export.
-    await fs.link(tmp,o.out);
+    await publishFile(tmp,o.out);
     if (o.start === 0 && end === duration &&
         await fs.realpath(path.dirname(o.out)) === await fs.realpath(path.dirname(o.page))) {
-      const registry = path.join(path.dirname(o.page), 'films.js');
-      const key = JSON.stringify(status.comparison || 'single');
-      const url = JSON.stringify(encodeURIComponent(path.basename(o.out)));
-      // New templates supply this index. Each short append registers only this cut.
-      let index;
       try {
-        index = await fs.open(registry, require('node:fs').constants.O_WRONLY | require('node:fs').constants.O_APPEND);
-        await index.writeFile('window.productFilms[' + key + '] = ' + url + ';\n');
+        await updateRegistry(path.dirname(o.page), status.comparison || 'single', path.basename(o.out));
       } catch (error) {
-        if (error.code !== 'ENOENT') throw Error('MP4 已保存，播放入口登记失败：' + error.message);
-      } finally {
-        if (index) await index.close();
+        throw Error('MP4 已保存，播放入口登记失败：' + error.message, {cause:error});
       }
     }
     console.log(JSON.stringify({output:o.out,frames,fps:o.fps,width:o.width,height:o.height,duration:frames/o.fps}));

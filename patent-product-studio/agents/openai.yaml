@@ -1,4 +1,4 @@
 interface:
   display_name: "专利产品三维图解"
   short_description: "从公开专利和产品资料重建分件模型，制作可交互的单品拆解、配件与工况对比及短片"
-  default_prompt: "使用 $patent-product-studio 把这个产品做成有来源可查的三维拆解网页，或同步比较它的两个配件与工况，并先问我是否另做讲解动画。"
+  default_prompt: "使用 $patent-product-studio 把这个产品做成有来源可查的三维拆解网页，或同步比较它的两个配件与工况。我提出视频、动画、讲解片或 MP4 时直接制作网页和 MP4。只有交付形式未定时问一次。"

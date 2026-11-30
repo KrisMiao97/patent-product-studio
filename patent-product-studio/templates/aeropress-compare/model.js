@@ -88,6 +88,7 @@ function makeComparisonPress(host, type) {
   for(let i=0;i<40;i++){const a=tau*i/40;const m=mesh(groups.cap,new T.BoxGeometry(2.65,7.9,.9),capMat);m.rotation.y=a;m.position.set(35.4*Math.sin(a),.3,35.4*Math.cos(a));}
   for(let i=0;i<3;i++){const a=tau*i/3+.15;lathe(groups.cap,[[31.7,4.4],[34.2,4.4],[34.2,6.4],[31.9,6.4],[31.7,4.4]],capMat,a,.35);}
   const flowCap = new T.Group();
+  flowCap.userData.part='cap';
   machine.add(flowCap);
   const valveMat=material(0x2ba995,.41);
   const lining=material(0x49605e,.50);
@@ -262,8 +263,8 @@ function makeComparisonPress(host, type) {
     camera.left=-half*aspect;camera.right=half*aspect;camera.top=half;camera.bottom=-half;
     camera.updateProjectionMatrix();
     const yaw=s.yaw,pitch=s.pitch,rad=650;
-    camera.position.copy(look).add(v(Math.sin(yaw)*Math.cos(pitch)*rad,Math.sin(pitch)*rad,Math.cos(yaw)*Math.cos(pitch)*rad));
-    camera.lookAt(look);camera.updateMatrixWorld();scene.updateMatrixWorld(true);renderer.render(scene,camera);
+    window.studioOrbit(camera,look,yaw,pitch,rad);
+    camera.updateMatrixWorld();scene.updateMatrixWorld(true);renderer.render(scene,camera);
     return {type,t,seated,stroke,pressure,opening:controlled?opening:null,activeOutlets,collection,surface,sealY,section:s.section};
   }
   function project(point){
@@ -282,5 +283,5 @@ function makeComparisonPress(host, type) {
     for(const item of [...textures,...materials,...geometries])item.dispose();
     environmentTarget?.dispose();renderer.dispose();renderer.forceContextLoss();renderer.domElement.remove();
   }
-  return {state,draw,size,project,dispose,canvas:renderer.domElement};
+  return {state,draw,size,project,dispose,canvas:renderer.domElement,auditRoot:machine,auditCamera:camera};
 }

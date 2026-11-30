@@ -37,6 +37,7 @@
   let selected='chamber',playing=false,spin=false,filmTime=0,lastTime=0,pending=false;
   const progress={explode:.8,work:0}, pins=$('annotations'), partBox=$('parts'), actions=$('actionZone');
   let frame;
+  let inspected=false;
   const studyData=window.pressStudies;
   let studyUI;
   function setPins(entries){
@@ -143,6 +144,8 @@
     [39,'整机回看','一次手动压滤','柱塞负责加压，滤纸拦住粉渣，滤盖托住滤纸。三者配合，咖啡液流进杯中。','公开资料重建　·　内部几何与流动为示意']
   ];
   function renderFilm(time){
+    inspected=false;model.partFilter.set({});
+    document.body.classList.remove('studio-clean');
     filmTime=time;document.body.classList.add('film');model.size();
     let idx=0;chapters.forEach((c,i)=>{if(time>=c[0])idx=i;});const c=chapters[idx];
     $('filmKicker').textContent=c[1];$('filmTitle').textContent=c[2];$('filmDesc').textContent=c[3];$('filmSource').textContent=c[4];$('filmCount').textContent=Math.floor(time).toString().padStart(2,'0')+' s　 /　42 s';
@@ -176,7 +179,26 @@
     else{s.yaw=.15+(time-39)*.20;}
     draw();return {mode:s.mode,time,chapter:idx};
   }
-  new ResizeObserver(()=>{model.size();if(filmMode)renderFilm(filmTime);else invalidate();}).observe(host);
+  function inspect(opts={}){
+    const mode=opts.mode??s.mode;
+    if(!Object.hasOwn(modes,mode))throw Error('未知视图模式 '+mode);
+    const {yaw=s.yaw,pitch=s.pitch,zoom=s.zoom,targetY=s.focusY}=opts;
+    playing=spin=false;inspected=true;studyUI?.release();
+    if(mode!==s.mode)setMode(mode);
+    Object.assign(s,{yaw,pitch,zoom,focusY:targetY,feature:null});
+    const at=opts.progress===undefined ? (mode==='explode'?s.explosion:s.progress) : model.clamp(opts.progress,0,1);
+    if(mode==='explode')s.explosion=at;
+    else s.progress=at;
+    const clean=opts.clean===true;
+    if(clean && $('sources').open)$('sources').close();
+    document.body.classList.toggle('studio-clean',clean);
+    model.partFilter.set(opts);
+    updateProgress();model.size();draw();
+    return {mode,progress:at,yaw,pitch,zoom,targetY:frame.targetY,clean,
+      axes:window.studioAxes(model.camera),...model.partFilter.summary()};
+  }
+  new ResizeObserver(()=>{model.size();if(filmMode&&!inspected)renderFilm(filmTime);else invalidate();}).observe(host);
   setMode('whole');if(filmMode)renderFilm(0);else draw();
-  window.pressDemo={model,renderFilm,observe,frame:()=>({...frame}),ready:true};
+  window.pressDemo={model,renderFilm,inspect,observe,frame:()=>({...frame}),ready:true,
+    chapters:chapters.map(([at,,title])=>({at,title})),viewState:()=>({mode:s.mode,progress:s.mode==='explode'?s.explosion:s.progress})};
 })();

@@ -7,12 +7,13 @@
   const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
   const ease = (n, lo, hi) => { const x=clamp((n-lo)/(hi-lo),0,1); return x*x*(3-2*x); };
   const camera = {time:0, yaw:.12, pitch:.12, zoom:1, closeup:0, section:true};
-  let experiment, running=false, animation=0, lastTick=0, lastStates=[];
-  const labels = new WeakMap();
+  let experiment, running=false, animation=0, lastTick=0, lastStates=[], inspecting=false;
+  let ledger, cards;
+  const plates = new Map();
   const cells = ['left','right'].map(id=>{
     const host=$(id), panel=host.parentElement;
     return {host,panel,title:panel.querySelector('h2'),condition:panel.querySelector('.panelTop span'),
-      name:panel.querySelector('.panelBottom span'),status:panel.querySelector('.panelBottom strong'),pins:host.nextElementSibling};
+      name:panel.querySelector('.panelBottom span'),status:panel.querySelector('.panelBottom strong'),pins:window.StudioPins.create(host.nextElementSibling,host)};
   });
   function element(tag, text) {
     const node=document.createElement(tag); if(text)node.textContent=text; return node;
@@ -26,6 +27,8 @@
     if(!spec || typeof spec.build!=='function' || typeof spec.sample!=='function' ||
        !Number.isFinite(spec.duration) || spec.duration<=0 || !spec.title || !spec.product ||
        !spec.evidence?.length || !spec.experiments?.length)throw Error('对比项目配置缺失');
+    ledger=window.readStudioEvidence(spec);
+    cards=spec.evidence.map(ledger.resolveCard);
     const keys=new Set();
     for (const item of spec.experiments) {
       if(!/^[a-z][\w-]*$/.test(item.id)||keys.has(item.id)||!item.label||!item.legend||item.sides?.length!==2||
@@ -38,16 +41,21 @@
           (i>0&&phase.at<=phases[i-1].at)||!phase.title||!phase.text) ||
         jumps.some(j=>!j.label||!Number.isFinite(j.at)||j.at<0||j.at>spec.duration))
         throw Error('对比组的阶段或快捷时间无效');
+      for(const phase of phases){
+        if(phase.plates==null || plates.has(phase))continue;
+        if(!Array.isArray(phase.plates)||phase.plates.length>2)throw Error('阶段镜头最多提供左右两栏依据');
+        plates.set(phase,phase.plates.map(ledger.resolvePlate));
+      }
     }
-    for(const card of spec.evidence) {
+    for(const card of cards) {
       if(!card.title||!card.illustration||!card.facts?.length||
-        card.facts.some(f=>!f.kind||!f.text||(!spec.teaching&&!f.links?.length)))
+        card.facts.some(f=>!f.kind||!f.text||(!f.fact&&!spec.teaching&&!f.links?.length)))
         throw Error('逐项填写证据和示意边界');
     }
   }
   function evidence() {
     const keys=['figure','detail'];
-    for (const item of spec.evidence) {
+    for (const item of cards) {
       const card=element('article'); card.append(element('h3',item.title));
       for (const key of keys) {
         if(!item[key])continue;
@@ -61,21 +69,36 @@
       const dl=element('dl');
       for(const fact of [...item.facts,{kind:'本页示意',text:item.illustration}]){
         const dd=element('dd',fact.text);
+        if(fact.limit){const limit=element('p',fact.limit);limit.className='limits';dd.append(limit);}
         if(fact.links?.length){
           const links=element('div');links.className='links';
           for(const [label,url] of fact.links){const a=element('a',label+' ↗');a.href=publicURL(url);links.append(a);}
           dd.append(links);
         }
-        dl.append(element('dt',fact.kind),dd);
+        dl.append(element('dt',fact.fact ? [fact.kind,fact.fact,'r'+fact.revision].join(' · ') : fact.kind),dd);
       }
       card.append(dl);$('sourceGrid').append(card);
     }
+    if(spec.searchScope){
+      const reading=$('reading');
+      reading.hidden=false;
+      reading.append(element('h3','检索范围与阅读记录'),element('p',spec.searchScope));
+      const list=element('ul');
+      for(const row of ledger.readings){
+        const entry=element('li'), link=element('a',row.number);
+        link.href=publicURL(ledger.sources.get(row.source).url);
+        entry.append(link,document.createTextNode(' · '+[row.depth,row.date,row.match,
+          (row.used?'采用 · ':'未采用 · ')+row.use].join(' · ')));
+        list.append(entry);
+      }
+      if(list.children.length)reading.append(list);
+    }
   }
   // A phase assigns evidence independently to each side; later phases start clean.
-  function showFilmEvidence(panel, plate) {
+  function showFilmEvidence(panel, plate, opacity) {
     const figure = panel.querySelector('.filmEvidence');
     figure.hidden = !plate;
-    panel.classList.toggle('hasEvidence', !!plate);
+    figure.style.opacity=plate ? opacity : 0;
     if (!plate) return;
     if (!plate.source || !plate.note) throw Error('镜头依据需要出处与标注');
     const image = figure.querySelector('img');
@@ -90,42 +113,15 @@
     figure.querySelector('span').textContent = plate.note;
     if (plate.src && (changed || !image.naturalWidth)) return image.decode();
   }
-  function pins(cell, markers) {
-    const key=markers.map(([name])=>name).join('|');
-    if(labels.get(cell.pins)!==key){
-      cell.pins.replaceChildren();
-      for(const [name] of markers){
-        const marker=element('div');marker.className='marker';
-        marker.append(element('i'),element('b'),element('span',name));cell.pins.append(marker);
-      }
-      labels.set(cell.pins,key);
-    }
-    const {clientWidth:w,clientHeight:h}=cell.host, used=[];
-    markers.forEach(([,point],i)=>{
-      const marker=cell.pins.children[i], text=marker.lastChild, leader=marker.children[1];
-      const [x,y]=cell.model.project(point), width=marker.offsetWidth, height=marker.offsetHeight;
-      const left=x+width>w-2&&x>=width;
-      let center=y;
-      for(const base of used)if(Math.abs(center-base)<height+2)center=base+height+3;
-      used.push(center);
-      marker.classList.toggle('left',left);
-      marker.style.left=x+'px';marker.style.top=(y-height/2)+'px';
-      const shift=center-y;
-      text.style.transform='translateY('+shift+'px)';
-      leader.style.transformOrigin=left?'right':'left';
-      leader.style.transform='skewY('+Math.atan2(left?-shift:shift,Math.max(1,leader.offsetWidth))+'rad)';
-      marker.style.visibility=(x<2||x>w-2||x+width>w-2&&x<width||center<height/2||center>h-height/2)?'hidden':'visible';
-    });
-  }
   function draw() {
     if(!experiment)return;
     lastStates=cells.map((cell,i)=>{
       const side=experiment.sides[i];
       cell.model.size();
-      const sample=spec.sample(cell.model,side,camera);
+      const sample=spec.sample(cell.model,side,inspecting ? {...camera,exactOrbit:true} : camera);
       if(!sample?.status || !Array.isArray(sample.pins))throw Error('每栏都需要当前状态与标记数组');
       cell.status.textContent=sample.status;
-      pins(cell,sample.pins);
+      cell.pins.draw(sample.pins,point=>cell.model.project(point));
       return sample.state;
     });
     const phase=experiment.phases.findLast(item=>camera.time>=item.at);
@@ -139,6 +135,7 @@
     running=false;cancelAnimationFrame(animation);$('play').textContent='同步播放';
   }
   function resetView(){
+    inspecting=false;
     Object.assign(camera,{yaw:.12,pitch:.12,zoom:1,closeup:0,section:true},spec.initialView);
     $('closeup').setAttribute('aria-pressed',String(!!camera.closeup));
     $('section').setAttribute('aria-pressed',String(camera.section));
@@ -151,6 +148,9 @@
   function activate(item) {
     pause(); resetView(); layout('both'); camera.time=item.start??0;
     experiment=item;
+    const reserved=cells.map((_,i)=>item.phases.some(phase=>Boolean(plates.get(phase)?.[i])));
+    $('pair').classList.toggle('hasFilmPlates',film&&reserved.some(Boolean));
+    for (const [i,cell] of cells.entries()) cell.panel.classList.toggle('hasEvidenceSlot',film&&reserved[i]);
     const clip=window.productFilms?.[item.id];
     $('filmLink').hidden=!clip;
     if(clip){$('filmLink').href=publicURL(clip);}
@@ -185,6 +185,54 @@
   function setClose(on) {
     camera.closeup=on?1:0;$('closeup').setAttribute('aria-pressed',String(on));
     if(on){camera.pitch=.17;camera.zoom=1;}
+  }
+  function activeCells(view) {
+    return cells.filter(cell=>view==='both'||cell.host.id===view);
+  }
+  function audit(opts={}){
+    const view=$('pair').dataset.layout, sides={};
+    const intersections=[], geometryIssues=[], overlappingPins=[];
+    let hiddenCount=0, pinCount=0;
+    for(const cell of activeCells(view)){
+      const side=cell.host.id;
+      const result=window.StudioAudit.inspectGeometry(THREE,cell.model.auditRoot,{
+        ...spec.auditOptions,...opts,mode:'comparison',progress:camera.time/spec.duration,layers:cell.model.auditCamera?.layers,
+        allowedContacts:opts.allowedContacts??spec.allowedContacts
+      });
+      const labels=cell.pins.audit();
+      sides[side]={...result,...labels};
+      intersections.push(...result.intersections.map(hit=>({...hit,side})));
+      geometryIssues.push(...result.geometryIssues.map(issue=>({...issue,side})));
+      overlappingPins.push(...labels.overlappingPins.map(pins=>({side,pins})));
+      hiddenCount+=labels.hiddenCount;
+      pinCount+=labels.pinCount;
+    }
+    const coverage=Object.values(sides).map(side=>side.coverage);
+    const result={coverage:coverage.every(value=>value===coverage[0])?coverage[0]:'partial',
+      sides,intersections,geometryIssues,pinCount,hiddenCount,overlappingPins};
+    return {...result,aabbAssessment:window.StudioAudit.assessment(result.coverage,intersections),
+      hasErrors:window.StudioAudit.hasErrors(result)};
+  }
+  function inspect(opts={}){
+    const item=spec.experiments.find(entry=>entry.id===(opts.comparison??experiment.id));
+    if(!item)throw Error('未知对比组 '+opts.comparison);
+    const view=opts.layout??(item===experiment?$('pair').dataset.layout:'both');
+    if(!['both','left','right'].includes(view))throw Error('未知对比布局 '+view);
+    pause();
+    if(item!==experiment)activate(item);
+    inspecting=true;
+    camera.time=clamp(opts.time??camera.time,0,spec.duration);
+    for(const key of ['yaw','pitch','zoom'])camera[key]=opts[key]??camera[key];
+    camera.closeup=opts.closeup===undefined ? camera.closeup : clamp(Number(opts.closeup),0,1);
+    camera.section=spec.supportsSection!==false && (opts.section??camera.section);
+    $('closeup').setAttribute('aria-pressed',String(!!camera.closeup));
+    $('section').setAttribute('aria-pressed',String(camera.section));
+    const clean=opts.clean===true;
+    document.body.classList.toggle('studio-clean',clean);
+    layout(view);draw();
+    const actualCamera=activeCells(view)[0].model.auditCamera;
+    return {comparison:item.id,...camera,layout:view,clean,
+      ...(actualCamera?{axes:window.studioAxes(actualCamera)}:{}),...(opts.audit?{audit:audit()}: {})};
   }
   function tick(now){
     if(!running)return;
@@ -245,12 +293,17 @@
       running=true;lastTick=performance.now();$('play').textContent='暂停';animation=requestAnimationFrame(tick);
     };
     $('scrub').oninput=e=>{pause();camera.time=Number(e.target.value);draw();};
-    window.productStudio={duration:spec.duration,comparison:experiment.id,async renderAt(time){
+    window.productStudio={duration:spec.duration,comparison:experiment.id,inspect,audit,async renderAt(time){
+      document.body.classList.remove('studio-clean');
       resetView();
+      layout('both');
       Object.assign(camera,experiment.film?.(time,ease),{time:clamp(time,0,spec.duration)});
-      const phase = experiment.phases.findLast(item => camera.time >= item.at);
       if (film) {
-        await Promise.all(cells.map((cell, i) => showFilmEvidence(cell.panel, phase.plates?.[i])));
+        const index=experiment.phases.findLastIndex(item=>camera.time>=item.at);
+        const phase=experiment.phases[index], end=experiment.phases[index+1]?.at??spec.duration;
+        const fade=Math.min(.25,(end-phase.at)/4);
+        const opacity=ease(Math.min(camera.time-phase.at,end-camera.time),0,fade);
+        await Promise.all(cells.map((cell,i)=>showFilmEvidence(cell.panel,plates.get(phase)?.[i],opacity)));
       }
       draw();
     }};

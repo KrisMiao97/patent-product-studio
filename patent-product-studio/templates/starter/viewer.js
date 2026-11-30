@@ -1,11 +1,18 @@
 (() => {
   'use strict';
   const P=window.PRODUCT ? {...window.PRODUCT} : null, $=id=>document.getElementById(id);
-  const root=$('scene'), fail=message=>{$('fallback').hidden=false;$('fallback').textContent=message;};
+  const root=$('scene'), fail=message=>{
+    window.productStudioError=message;
+    $('fallback').hidden=false;$('fallback').textContent=message;
+  };
   if(!P){fail('没有读取到产品资料。请检查 product.js。');return;}
   const modeNames={whole:'整机视图',explode:'分解视图',work:'工作原理'};
   const clamp=(n,l=0,h=1)=>Math.max(l,Math.min(h,n));
-  const sources=new Map(), ids=new Set(), evidenceRequired=new Set(['型号已确认','专利实施例','条件推断']);
+  const angleDelta=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a));
+  const ease=x=>{const f=clamp(x);return f*f*(3-2*f);};
+  const mix=(a,b,f)=>a+(b-a)*f;
+  const angleMix=(a,b,f)=>a+angleDelta(a,b)*f;
+  const sources=new Map(), ids=new Set(), evidenceRequired=new Set(['型号已确认','原厂资料','专利实施例','条件推断']);
   const allowed=new Set([...evidenceRequired,'细节未知','教学示意']);
   function validate(){
     for(const s of P.sources){
@@ -34,8 +41,34 @@
           throw Error('观察点的来源或定位无效');
       }
     }
-    if(!(P.duration>0)||!P.chapters.length||P.chapters[0].at!==0)throw Error('时间轴需要从零开始并有有效时长');
-    P.chapters.forEach((c,i)=>{if(!Object.hasOwn(modeNames,c.mode)||c.at>=P.duration||(i&&c.at<=P.chapters[i-1].at)||!Number.isFinite(c.at)||![c.from,c.to].every(n=>Number.isFinite(n)&&n>=0&&n<=1)||!Array.isArray(c.yaw)||c.yaw.length!==2||!c.yaw.every(Number.isFinite))throw Error('镜头时间或姿态无效');});
+    if(!Number.isFinite(P.duration)||!(P.duration>0)||!P.chapters.length||P.chapters[0].at!==0)
+      throw Error('时间轴需要从零开始并有有效时长');
+    let previous;
+    for (const chapter of P.chapters) {
+      const {at,mode,from,to,yaw} = chapter;
+      if(!Object.hasOwn(modeNames,mode)||!Number.isFinite(at)||at>=P.duration||(previous&&at<=previous.at)||
+          ![from,to].every(n=>Number.isFinite(n)&&n>=0&&n<=1)||!Array.isArray(yaw)||yaw.length!==2||!yaw.every(Number.isFinite))
+        throw Error('镜头时间或姿态无效：' + at);
+      for (const field of ['pitch','zoom','targetY']) {
+        const value = chapter[field];
+        if (value === undefined) continue;
+        const values = Array.isArray(value) ? value : [value];
+        if ((Array.isArray(value) && values.length !== 2) ||
+            !values.every(n => Number.isFinite(n) && (field !== 'zoom' || n > 0)))
+          throw Error('镜头 ' + at + ' 秒的 ' + field + ' 无效');
+      }
+      for (const field of ['cut','rewind','section']) {
+        if (chapter[field] !== undefined && typeof chapter[field] !== 'boolean')
+          throw Error('镜头 ' + at + ' 秒的 ' + field + ' 需要布尔值');
+      }
+      if (chapter.transition !== undefined && (typeof chapter.transition !== 'string' || !chapter.transition.trim()))
+        throw Error('镜头转换说明为空：' + at);
+      if ((to < from || (previous?.mode === mode && from < previous.to)) && !chapter.rewind)
+        throw Error('镜头 ' + at + ' 秒的动作进度倒退。需要明确标注 rewind: true');
+      if (previous && !chapter.cut && Math.abs(angleDelta(previous.yaw[1],yaw[0])) > .6)
+        console.warn('镜头 ' + at + ' 秒的水平转角变化超过 0.6 rad，已平滑过渡，请检查方位。');
+      previous = chapter;
+    }
   }
   function sourceLink(s,caption){
     const a=document.createElement('a');a.href=s.url;a.textContent=caption||s.label;a.target='_blank';a.rel='noopener';return a;
@@ -45,7 +78,7 @@
       const evidence = window.readStudioEvidence(P);
       P.parts = P.parts.map(part => ({...part, notes: part.notes.map(evidence.resolve)}));
       P.studies = (P.studies || []).map(evidence.resolve);
-      P.chapters = P.chapters.map(evidence.resolve);
+      P.chapters = P.chapters.map(evidence.resolveChapter);
       if ($('evidenceLink')) $('evidenceLink').hidden = !(evidence.facts.size || evidence.readings.length || P.searchScope);
     }
     validate();
@@ -68,10 +101,36 @@
   scene.add(new THREE.HemisphereLight(0xfff9ed,0x66696a,2.25));
   for(const [x,y,z,power] of [[2,3,4,3],[-3,1,-2,2]]){const light=new THREE.DirectionalLight(0xffffff,power);light.position.set(x,y,z);scene.add(light);}
   const built=P.build(THREE);scene.add(built.root);
+  const partFilter=window.studioPartFilter(built.root);
+  const annotations=window.StudioPins.create($('studioPins'),root);
+  const customSection=typeof built.setSection==='function';
+  const sectionSupported=P.supportsSection===true||customSection;
+  const sectionPlane=sectionSupported&&!customSection ? window.StudioParts.createSectionPlane(THREE,P.sectionPlane) : null;
+  if (!sectionSupported && P.chapters.some(c=>c.section)) {
+    fail('影片要求剖视，请先为模型提供剖切支持。');
+    return;
+  }
+  const sectionButton=$('studioSection');
+  let section=false;
+  function setSection(on){
+    section=on;
+    sectionButton.setAttribute('aria-pressed',String(on));
+    if(customSection)built.setSection(on);
+    else sectionPlane.setEnabled(on);
+  }
+  if(sectionSupported){
+    sectionButton.hidden=false;
+    sectionButton.onclick=()=>{setSection(!section);draw();};
+    setSection(false);
+  }
   const camera=new THREE.OrthographicCamera(),target=new THREE.Vector3(...P.camera.target), film=new URLSearchParams(location.search).has('film');
   if(film)document.body.classList.add('film');
   let mode='whole',progress=0,yaw=P.camera.yaw,pitch=P.camera.pitch,zoom=1,playing=false,raf=0,last=0;
-  let studyUI;
+  let studyUI, currentPins=[];
+  const sceneFade=document.createElement('div');
+  sceneFade.id='filmSceneFade';
+  sceneFade.setAttribute('aria-hidden','true');
+  root.after(sceneFade);
   const saved={whole:0,explode:.7,work:0};
   function draw(){
     const w=root.clientWidth||1,h=root.clientHeight||1,aspect=w/h;
@@ -79,8 +138,17 @@
     const span=P.camera.span,half=span/(2*zoom*Math.min(1,aspect)),rad=span*3;
     camera.left=-half*aspect;camera.right=half*aspect;camera.top=half;camera.bottom=-half;
     camera.near=span*.005;camera.far=span*15;
-    camera.position.copy(target).add(new THREE.Vector3(Math.sin(yaw)*Math.cos(pitch)*rad,Math.sin(pitch)*rad,Math.cos(yaw)*Math.cos(pitch)*rad));
-    camera.lookAt(target);camera.updateProjectionMatrix();built.pose(mode,progress);renderer.render(scene,camera);
+    window.studioOrbit(camera,target,yaw,pitch,rad);camera.updateProjectionMatrix();
+    partFilter.restore();
+    const frame=built.pose(mode,progress,camera);
+    if(section&&sectionPlane)sectionPlane.applyTo(built.root);
+    partFilter.apply();renderer.render(scene,camera);
+    const markers=frame?.pins??built.getPins?.(mode,progress)??[];
+    currentPins=markers;
+    annotations.draw(markers,point=>{
+      const v=new THREE.Vector3(...point).project(camera);
+      return [(v.x+1)*w/2,(1-v.y)*h/2];
+    });
   }
   function selectPart(id){
     const p=P.parts.find(x=>x.id===id);if(!p)return;
@@ -97,12 +165,16 @@
     $('play').textContent=playing?'暂停':mode==='whole'?'自动旋转':progress>=1?'重新播放':'播放';
   }
   function stop(){playing=false;cancelAnimationFrame(raf);raf=0;sync();}
-  function changeMode(name){
-    stop();studyUI?.release();target.fromArray(P.camera.target);mode=name;progress=saved[mode];$('stageName').textContent=modeNames[mode];
+  function updateMode(){
+    $('stageName').textContent=modeNames[mode];
     [$('modeTitle').textContent,$('modeText').textContent]=P.modes[mode];
     $('slider').parentElement.hidden=mode==='whole';$('slider').parentElement.style.display=mode==='whole'?'none':'';
     document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(mode===b.dataset.mode)));
-    sync();draw();
+    sync();
+  }
+  function changeMode(name){
+    stop();studyUI?.release();target.fromArray(P.camera.target);mode=name;progress=saved[mode];
+    updateMode();draw();
   }
   function tick(now){
     if(!playing)return;const dt=clamp((now-last)/1000,0,.1);last=now;
@@ -135,26 +207,152 @@
     [yaw,pitch,zoom]=item.view; target.y=item.view[3]??P.camera.target[1];
     selectPart(item.part);sync();draw();
   });
+  const cameraDefaults={pitch:P.camera.pitch,zoom:1,targetY:P.camera.target[1]};
+  function cameraRange(chapter,key) {
+    const value=chapter[key]??cameraDefaults[key];
+    return Array.isArray(value) ? value : [value,value];
+  }
+  function sampleChapter(t) {
+    let i=P.chapters.length-1;
+    while (i>0 && t<P.chapters[i].at) i--;
+    const c=P.chapters[i], previous=P.chapters[i-1], next=P.chapters[i+1];
+    const end=next?.at??P.duration, elapsed=t-c.at, length=end-c.at;
+    const bridge=previous&&!c.cut ? Math.min(.55,length/3) : 0;
+    const blend=ease(bridge ? elapsed/bridge : 1);
+    const f=ease((elapsed-bridge)/(length-bridge));
+    const fromPrevious=bridge>0 && elapsed<bridge;
+    function cameraValue(key) {
+      const [start,finish] = cameraRange(c,key);
+      return fromPrevious ? mix(cameraRange(previous,key)[1],start,blend) : mix(start,finish,f);
+    }
+    const changesMode=(before,after)=>before&&after&&!after.cut&&before.mode!==after.mode;
+    const switchesSection=previous && Boolean(previous.section)!==Boolean(c.section);
+    const fadeWindow=Math.min(.28,length/4);
+    const incoming=changesMode(previous,c) ? 1-ease(elapsed/fadeWindow) : 0;
+    const outgoing=changesMode(c,next) ? 1-ease((end-t)/fadeWindow) : 0;
+    const transition=previous && elapsed<Math.min(1.1,length/2)
+      ? c.transition || (switchesSection ? (c.section ? '开启剖视' : '关闭剖视') :
+        (changesMode(previous,c) ? modeNames[previous.mode]+' → '+modeNames[c.mode] : ''))
+      : '';
+    return {chapter:c, index:i, transition, sceneFade:Math.max(incoming,outgoing),
+      mode:c.mode, section:c.section??false,
+      plateOpacity:Math.min(switchesSection && previous.mode===c.mode ? 1 : ease(elapsed/fadeWindow),ease((end-t)/fadeWindow)),
+      progress:fromPrevious && previous.mode===c.mode ? mix(previous.to,c.from,blend) : mix(c.from,c.to,f),
+      yaw:fromPrevious ? angleMix(previous.yaw[1],c.yaw[0],blend) : angleMix(...c.yaw,f),
+      pitch:cameraValue('pitch'),zoom:cameraValue('zoom'),targetY:cameraValue('targetY')};
+  }
+  const decodedPlates=new Map();
+  let renderRequest=0;
   async function renderAt(seconds){
+    const request=++renderRequest;
+    const t=clamp(seconds,0,P.duration);
+    const sampled=sampleChapter(t);
+    const frame=built.filmView?.(sampled,t) ?? sampled, c=frame.chapter;
+    if (c.figure) {
+      if(!c.figure.src || !c.figure.caption) throw Error('镜头附图需要图片和图号说明');
+      if (!decodedPlates.has(c.figure.src)) {
+        const preload=new Image();
+        preload.src=c.figure.src;
+        decodedPlates.set(c.figure.src,preload.decode().catch(error=>{
+          decodedPlates.delete(c.figure.src);
+          throw error;
+        }));
+      }
+      await decodedPlates.get(c.figure.src);
+      if (request!==renderRequest) return;
+    }
+    partFilter.set({});
+    document.body.classList.remove('studio-clean');
+    if(sectionSupported && section!==frame.section) setSection(frame.section);
     target.fromArray(P.camera.target);
-    const t=clamp(seconds,0,P.duration);let i=P.chapters.length-1;while(i>0&&t<P.chapters[i].at)i--;
-    const c=P.chapters[i],end=P.chapters[i+1]?.at??P.duration,f=clamp((t-c.at)/(end-c.at)),smooth=f*f*(3-2*f);
-    mode=c.mode;progress=c.from+(c.to-c.from)*smooth;yaw=c.yaw[0]+(c.yaw[1]-c.yaw[0])*smooth;pitch=c.pitch??P.camera.pitch;zoom=c.zoom??1;
-    if (Number.isFinite(c.targetY)) target.y=c.targetY;
-    $('filmKicker').textContent=c.purpose || modeNames[mode];$('filmTitle').textContent=c.title;$('filmDesc').textContent=c.text;
+    target.y=frame.targetY;
+    ({mode,progress,yaw,pitch,zoom}=frame);
+    sceneFade.style.opacity=frame.sceneFade;
+    $('filmKicker').textContent=[c.purpose,frame.transition].filter(Boolean).join(' \u00b7 ')||modeNames[mode];
+    $('filmTitle').textContent=c.title;
+    $('filmDesc').textContent=c.text;
     const plate=$('filmPlate'), image=plate.querySelector('img');
     plate.hidden=!c.figure;
-    $('filmtext').classList.toggle('hasPlate', !!c.figure);
+    plate.style.opacity=c.figure ? String(frame.plateOpacity) : '0';
+    $('filmtext').classList.toggle('hasPlate',!!c.figure);
     if(c.figure){
-      if(!c.figure.src || !c.figure.caption) throw Error('镜头附图需要图片和图号说明');
-      const changed=image.getAttribute('src')!==c.figure.src;
-      if(changed) image.src=c.figure.src;
+      if(image.getAttribute('src')!==c.figure.src) image.src=c.figure.src;
       image.alt=plate.querySelector('figcaption').textContent=c.figure.caption;
-      if(changed || !image.naturalWidth) await image.decode();
     }
-    $('filmSource').textContent=[c.source||P.precision,c.limit].filter(Boolean).join(' · ');$('filmCount').textContent=Math.floor(t)+' s / '+P.duration+' s';draw();
+    $('filmSource').textContent=[c.source||P.precision,c.limit].filter(Boolean).join(' · ');
+    $('filmCount').textContent=Math.floor(t)+' s / '+P.duration+' s';
+    draw();
+    return frame;
   }
-  selectPart(P.parts[0].id);changeMode('whole');if(film)renderAt(0).catch(error=>{window.productStudioError=error.message;});
+  function audit(opts={}){
+    const result=window.StudioAudit.inspectGeometry(THREE,built.root,{...P.auditOptions,...opts,mode,progress,
+      layers:camera.layers,allowedContacts:opts.allowedContacts??P.allowedContacts,pins:opts.pins??currentPins});
+    return {...result,...annotations.audit(),hasErrors:window.StudioAudit.hasErrors(result)};
+  }
+  function inspect(opts={}){
+    const nextMode=opts.mode??mode;
+    if(!Object.hasOwn(modeNames,nextMode))throw Error('未知视图模式 '+nextMode);
+    stop();studyUI?.release();
+    if(opts.progress!==undefined)progress=clamp(opts.progress);
+    else if(nextMode!==mode)progress=saved[nextMode];
+    mode=nextMode;
+    yaw=opts.yaw??yaw; pitch=opts.pitch??pitch; zoom=opts.zoom??zoom;
+    if(opts.targetY!==undefined)target.y=opts.targetY??P.camera.target[1];
+    if(sectionSupported&&typeof opts.section==='boolean'&&opts.section!==section)setSection(opts.section);
+    partFilter.set(opts);
+    const clean=opts.clean===true;
+    if(clean && $('sources').open)$('sources').close();
+    document.body.classList.toggle('studio-clean',clean);
+    updateMode();draw();
+    return {mode,progress,yaw,pitch,zoom,targetY:target.y,clean,pins:currentPins,axes:window.studioAxes(camera),
+      ...(sectionSupported?{section}:{}),...partFilter.summary(),...(opts.audit?{audit:audit()}: {})};
+  }
+  function inspectDriveConnection(spec){
+    const objects=new Map();
+    built.root.traverse(object=>{
+      if (object.name) objects.set(object.name,objects.has(object.name)?null:object);
+    });
+    function anchor({object:name,point}){
+      const object=objects.get(name);
+      if (!object) throw Error('锚点对象缺失或名称重复：'+name);
+      return {object,point:new THREE.Vector3(...point)};
+    }
+    const ends=spec.ends.map(({driver,joint})=>[anchor(driver),anchor(joint)]);
+    function visible(object){
+      for (let item=object;item;item=item.parent) if (!item.visible) return false;
+      let found=false;
+      object.traverseVisible(item=>{if (item.isMesh && camera.layers.test(item.layers)) found=true;});
+      return found;
+    }
+    inspect({mode:spec.mode,progress:spec.from,section:false,hide:[],isolate:[]});
+    const steps=spec.to>spec.from?100:0;
+    let worst={distance:-1};
+    for (let index=0;index<=steps;index++){
+      const progress=steps ? spec.from+(spec.to-spec.from)*index/steps : spec.from;
+      built.pose(spec.mode,progress,camera);
+      built.root.updateWorldMatrix(true,true);
+      for (const [index,[driver,joint]] of ends.entries()){
+        if (!visible(driver.object)) throw Error('采样姿态下驱动件不可见：'+driver.object.name);
+        const a=driver.object.localToWorld(driver.point.clone());
+        const b=joint.object.localToWorld(joint.point.clone());
+        const distance=a.distanceTo(b);
+        if (!Number.isFinite(distance)) throw Error('杆端或铰点坐标无效');
+        if (distance>worst.distance) worst={distance,progress,end:index+1,driver:a.toArray(),joint:b.toArray()};
+      }
+    }
+    return {sampleCount:steps+1,worst};
+  }
+  selectPart(P.parts[0].id);changeMode('whole');
   new ResizeObserver(draw).observe(root);
-  window.productStudio={duration:P.duration,renderAt};
+  function inspectAssemblyRelation(spec){
+    partFilter.restore();
+    try {
+      return window.StudioAssembly.measure(THREE,built.root,(mode,progress)=>built.pose(mode,progress,camera),spec);
+    } finally {
+      draw();
+    }
+  }
+  window.productStudio={duration:P.duration,renderAt,inspect,audit,inspectDriveConnection,inspectAssemblyRelation,
+    viewState:()=>({mode,progress})};
+  if(film)renderAt(0).catch(error=>{window.productStudioError=error.message;});
 })();
