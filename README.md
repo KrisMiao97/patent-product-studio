@@ -1,8 +1,16 @@
 # 专利产品三维图解
 
-当前版本 · **v1.6.7**
+给出产品型号和能核查的公开资料，例如产品说明书、专利公报或附图。专利产品三维图解把相关部件做成可离线打开的交互网页，你可以转动视角、拆开部件，或在两种工况间切换，观察它们怎样配合。
 
-将产品型号的公开资料制作成可旋转、分件拆解的离线网页，可比较配件和工况。已加入关键结构粗模验收和几何、动作分项核查。
+[打开水壶互动图解](https://krismiao97.github.io/patent-review-kit/studio-kettle.html) · [在本地运行翻盖示例](#安装与运行) · 当前版本 · **v1.6.7**
+
+## 取出水壶滤件时，壶嘴里的框架会一起出来吗？
+
+看 US5672274A 的壶嘴局部。**左图是工作位置，右图是取出时**。橙色是滤件 44，绿色是连接框架 46。对照两图，滤件沿槽向上抽出，连接框架仍固定在壶体上。
+
+![同一视角下的两个状态。左图橙色滤件插在绿色连接框架里，右图滤件已向上抽出，绿色框架仍留在壶嘴。](docs/readme/kettle-filter-states.png)
+
+打开[互动图解](https://krismiao97.github.io/patent-review-kit/studio-kettle.html)，点“取出时”，再点回“工作位置”；拖动模型可以换个角度看。动作依据见 US5672274A 图 2、3、4A–4B，可直接[查看滤件 44 和框架 46 的原始附图（PDF 第 3 页）](https://patentimages.storage.googleapis.com/5e/6a/87/d830815951b129/US5672274.pdf#page=3)。截图取自该演示，模型尺寸和抽出行程均为示意。
 
 ## 安装与运行
 
@@ -13,7 +21,9 @@ cd patent-product-studio
 python scripts/new_project.py demo --example compare
 ```
 
-[查看水壶滤件案例](https://krismiao97.github.io/patent-review-kit/studio-kettle.html) · [查看结构稿示例](https://krismiao97.github.io/patent-review-kit/studio-draft.html) · [WorkBuddy 分享页（v1.4.0）](https://www.workbuddy.cn/share/asset?shareCode=Z98H7t3RR5Snlgnw3uK9H5&sig=cy-ITCqaUP0PtKiF)
+上面的命令生成翻盖教学模型。选择“同动作换配件”，可比较基础铰链和带限位块的铰链在同一开盖动作下分别停在哪里。
+
+[查看结构稿示例](https://krismiao97.github.io/patent-review-kit/studio-draft.html) · [WorkBuddy 分享页（v1.4.0）](https://www.workbuddy.cn/share/asset?shareCode=Z98H7t3RR5Snlgnw3uK9H5&sig=cy-ITCqaUP0PtKiF)
 
 如需单独导出视频，请查看[建模与导出](patent-product-studio/references/production.md)。归档包内含离线网页运行资源与可重生成示例，视频可用脚本另行生成。渲染库采用随附的 [Three.js MIT 许可](patent-product-studio/templates/shared/lib/LICENSE.txt)。爱乐压示例引用公开公报中的附图，见[原文和型号依据](patent-product-studio/references/evidence.md)。
 
