@@ -2,7 +2,7 @@
 
 给出产品型号和能核查的公开资料，例如产品说明书、专利公报或附图。专利产品三维图解把相关部件做成可离线打开的交互网页，你可以转动视角、拆开部件，或在两种工况间切换，观察它们怎样配合。
 
-[打开水壶互动图解](https://krismiao97.github.io/patent-review-kit/studio-kettle.html) · [在本地运行翻盖示例](#安装与运行) · 当前仓库源码 · **v1.6.8**
+[打开水壶互动图解](https://krismiao97.github.io/patent-review-kit/studio-kettle.html) · [在本地运行翻盖示例](#安装与运行) · 当前仓库源码 · **v1.6.9**
 
 ## 取出水壶滤件时，壶嘴里的框架会一起出来吗？
 
@@ -14,11 +14,11 @@
 
 ## 安装与运行
 
-将本仓库的 [patent-product-studio 目录](patent-product-studio/)整体放入支持 Agent Skills 的宿主。也可下载 [v1.6.8 历史归档安装包](downloads/patent-product-studio-v1.6.8.zip)。Python 3.9+ 可生成示例。生成后打开脚本打印的三维图解 HTML，在支持 WebGL 的浏览器中操作。
+将本仓库的 [patent-product-studio 源码目录](patent-product-studio/)整体放入支持 Agent Skills 的宿主。Python 3.9+ 可生成示例。生成后打开脚本打印的三维图解 HTML，在支持 WebGL 的浏览器中操作。
 
 ```sh
 cd patent-product-studio
-python scripts/new_project.py demo --example compare
+python3 scripts/new_project.py demo --example compare
 ```
 
 上面的命令生成翻盖教学模型。选择“同动作换配件”，可比较基础铰链和带限位块的铰链在同一开盖动作下分别停在哪里。
@@ -29,6 +29,10 @@ python scripts/new_project.py demo --example compare
 
 ## 本版更新
 
+网页同步支持 macOS 的系统临时目录路径。不同进程使用不同的临时目录，或通过大小写别名访问同一目标时，会争用同一组同步锁。
+
+### v1.6.8
+
 首个可用网页可以同步到指定目录，保留原有笔记和用户指定的 `index.html`。约定的 MP4 遇阻时，交付说明列出已完成的文件、检查结果和缺口。正式离线包仍须通过最终验收。
 
 ### v1.6.7
@@ -37,4 +41,4 @@ python scripts/new_project.py demo --example compare
 - 单品最终验收拦截缺少部件归属的标注。历史包普通诊断保留读取能力，并提示未绑定的标注。
 - 工作态支持端面接触、径向刮板、轴向退出和标注偏移检查。最终放行要求原图对照和结构化视觉复核。
 
-历史下载 · [v1.6.7 通用安装包](downloads/patent-product-studio-v1.6.7.zip) · [v1.5.0 通用安装包](downloads/patent-product-studio-v1.5.0.zip)
+历史归档 ZIP · [v1.6.8](downloads/patent-product-studio-v1.6.8.zip) · [v1.6.7](downloads/patent-product-studio-v1.6.7.zip) · [v1.5.0](downloads/patent-product-studio-v1.5.0.zip)

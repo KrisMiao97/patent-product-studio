@@ -1,16 +1,49 @@
+from __future__ import annotations
+
 import importlib.util
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import quote
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 PRODUCT = "水壶 #1 50%"
+CACHE_ENV = "LOCALAPPDATA" if os.name == "nt" else "XDG_CACHE_HOME"
+
+SPEC = importlib.util.spec_from_file_location("sync_delivery", SCRIPTS / "sync_delivery.py")
+assert SPEC is not None and SPEC.loader is not None
+sync_delivery = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(sync_delivery)
+
+TRY_LOCK = """
+import errno
+import runpy
+import sys
+from pathlib import Path
+
+target_lock = runpy.run_path(sys.argv[1])["target_lock"]
+try:
+    with target_lock(Path(sys.argv[2])):
+        pass
+except OSError as error:
+    if error.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+        raise
+    sys.exit(9)
+"""
+
+
+def link_directory(path: Path, destination: Path) -> None:
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(destination), str(path))
+    else:
+        path.symlink_to(destination, target_is_directory=True)
 
 
 class CheckpointTests(unittest.TestCase):
@@ -20,9 +53,14 @@ class CheckpointTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.source = self.root / "工作稿"
         self.target = self.root / "交付处"
+        self.cache = self.root / "cache"
+        self.lock_dir = self.cache / "patent-product-studio" / "sync-locks"
+        cache_env = patch.dict(os.environ, {CACHE_ENV: str(self.cache)})
+        cache_env.start()
+        self.addCleanup(cache_env.stop)
 
-    def command(self, program, *args, code=0, env=None):
-        result = subprocess.run([program, *args], capture_output=True, text=True,
+    def command(self, program, *args, code: int | None = 0, env=None):
+        result = subprocess.run([program, *args], check=False, capture_output=True, text=True,
                                 encoding="utf-8", errors="replace", timeout=90,
                                 env={**os.environ, "PYTHONUTF8": "1", **(env or {})})
         if code is None:
@@ -31,13 +69,17 @@ class CheckpointTests(unittest.TestCase):
             self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         return result.stdout.strip()
 
-    def create(self, *flags, example="starter", code=0):
+    def create(self, *flags, example="starter", code: int | None = 0):
         return self.command(sys.executable, SCRIPTS / "new_project.py", self.source,
                             "--example", example, "--product", PRODUCT, *flags, code=code)
 
-    def sync(self, source=None, target=None, code=0):
+    def sync(self, source=None, target=None, code: int | None = 0):
         return self.command(sys.executable, SCRIPTS / "sync_delivery.py", source or self.source,
                             target or self.target, code=code)
+
+    def try_lock(self, target: Path, *, code: int, env=None):
+        self.command(sys.executable, "-B", "-c", TRY_LOCK, SCRIPTS / "sync_delivery.py",
+                     target, code=code, env=env)
 
     def verify(self, entry, label, *flags, code=0, env=None):
         output = self.root / label
@@ -53,7 +95,7 @@ class CheckpointTests(unittest.TestCase):
         record.write_text(json.dumps(data), encoding="utf-8")
 
     def test_keep_index_links_and_existing_directory(self):
-        self.assertEqual(self.create("--keep-index"), str(self.source / "index.html"))
+        self.assertEqual(self.create("--keep-index"), str(self.source.resolve() / "index.html"))
         entry = self.source / "index.html"
         evidence = self.source / (PRODUCT + "-图解依据.html")
         self.assertIn('href="' + quote(evidence.name) + '"', entry.read_text(encoding="utf-8"))
@@ -65,7 +107,8 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(marker.read_bytes(), b"keep")
 
     def test_keep_index_for_comparison(self):
-        self.assertEqual(self.create("--keep-index", example="compare"), str(self.source / "index.html"))
+        self.assertEqual(self.create("--keep-index", example="compare"),
+                         str(self.source.resolve() / "index.html"))
         self.assertEqual(list(self.source.glob("*.html")), [self.source / "index.html"])
 
     def test_forward_sync_and_static_acceptance(self):
@@ -79,7 +122,7 @@ class CheckpointTests(unittest.TestCase):
             (self.target / name).write_bytes(b"old")
         report = json.loads(self.sync())
         entry = self.target / "index.html"
-        self.assertEqual(report["entry"], str(entry))
+        self.assertEqual(report["entry"], str(entry.resolve()))
         self.assertCountEqual(report["removedConflictingEntries"], old)
         files = [p.relative_to(self.source).as_posix() for p in self.source.rglob("*") if p.is_file()]
         self.assertCountEqual(report["syncedFiles"], files)
@@ -98,7 +141,7 @@ class CheckpointTests(unittest.TestCase):
         self.evidence()
         entry = Path(json.loads(self.sync())["entry"])
         stats = self.verify(entry, "browser", "--web-only")
-        self.assertEqual(stats["layers"]["web"]["status"], "passed")
+        self.assertEqual(stats["layers"]["web"]["status"], "passed", stats["layers"]["web"])
         evidence = self.target / (PRODUCT + "-图解依据.html")
         html = evidence.read_text(encoding="utf-8")
         evidence.write_text(html.replace('href="index.html"', 'href="' + quote(evidence.name) + '"'),
@@ -149,20 +192,14 @@ class CheckpointTests(unittest.TestCase):
         (self.target / "index.html").write_bytes(b"old")
         outside = self.root / "外部"
         outside.mkdir()
-        def link(path, destination):
-            if os.name == "nt":
-                import _winapi
-                _winapi.CreateJunction(str(destination), str(path))
-            else:
-                path.symlink_to(destination, target_is_directory=True)
         source_alias = self.root / "source-link"
         target_alias = self.root / "target-link"
-        link(source_alias, self.source)
-        link(target_alias, outside)
+        link_directory(source_alias, self.source)
+        link_directory(target_alias, outside)
         self.sync(source=source_alias, code=None)
         self.sync(target=target_alias, code=None)
         self.sync(target=target_alias / "new", code=None)
-        link(self.source / "linked", outside)
+        link_directory(self.source / "linked", outside)
         self.sync(code=None)
         if os.name == "nt":
             (self.source / "linked").rmdir()
@@ -170,10 +207,142 @@ class CheckpointTests(unittest.TestCase):
             (self.source / "linked").unlink()
         (self.source / "linked").mkdir()
         (self.source / "linked/x").write_bytes(b"new")
-        link(self.target / "linked", outside)
+        link_directory(self.target / "linked", outside)
         self.sync(code=None)
         self.assertEqual(list(outside.iterdir()), [])
         self.assertEqual((self.target / "index.html").read_bytes(), b"old")
+
+    def test_missing_directory_dot_dot_link_is_rejected(self):
+        self.source.mkdir()
+        (self.source / "index.html").write_bytes(b"new")
+        self.target.mkdir()
+        (self.target / "index.html").write_bytes(b"old")
+        outside = self.root / "outside"
+        outside.mkdir()
+        link_directory(self.root / "source-link", self.source)
+        link_directory(self.root / "target-link", outside)
+        junction = self.root / "missing" / ".."
+        self.sync(source=junction / "source-link", code=None)
+        self.sync(target=junction / "target-link" / "new", code=None)
+        self.assertFalse((self.root / "missing").exists())
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertEqual((self.target / "index.html").read_bytes(), b"old")
+
+    def test_system_roots_cannot_be_sync_endpoints(self):
+        self.source.mkdir()
+        (self.source / "index.html").write_bytes(b"new")
+        blocked = [Path(self.root.anchor)]
+        if os.name != "nt":
+            blocked += [Path(root) for root in ("/tmp", "/var", "/private/tmp", "/private/var")]
+        for root in blocked:
+            with self.subTest(root=root):
+                with self.assertRaisesRegex(ValueError, "根目录不能参与同步"):
+                    sync_delivery.sync(root, self.target)
+                with self.assertRaisesRegex(ValueError, "根目录不能参与同步"):
+                    sync_delivery.sync(self.source, root)
+        self.assertFalse(self.target.exists())
+
+    @unittest.skipUnless(sys.platform == "darwin", "需要 macOS 根级目录别名")
+    def test_macos_tmp_and_var_aliases(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp, tempfile.TemporaryDirectory(dir="/var/tmp") as var:
+            source = Path(tmp) / "source"
+            source.mkdir()
+            (source / "index.html").write_bytes(b"new")
+            target = Path(var) / "new" / "target"
+            self.assertEqual(json.loads(self.sync(source, target))["entry"],
+                             str(target.resolve() / "index.html"))
+            self.assertEqual((target / "index.html").read_bytes(), b"new")
+            self.assertEqual(json.loads(self.sync(target, Path(tmp) / "copy"))["entry"],
+                             str(Path(tmp).resolve() / "copy" / "index.html"))
+
+    @unittest.skipUnless(sys.platform == "darwin", "需要 macOS 大小写别名")
+    def test_macos_case_alias_overlap_and_lock_across_tmpdir(self):
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="studio-case-") as temp:
+            root = Path(temp)
+            target = root / "target"
+            target.mkdir()
+            alias = root.resolve() / "TARGET"
+            if not alias.exists():
+                self.skipTest("测试卷区分大小写")
+            (target / "index.html").write_bytes(b"old")
+            (target / "child").mkdir()
+            (target / "child/index.html").write_bytes(b"nested")
+            for source, dest in ((target, alias), (target, alias / "missing"),
+                                 (alias / "child", target)):
+                with self.subTest(source=source, target=dest), self.assertRaisesRegex(ValueError, "互不包含"):
+                    sync_delivery.sync(source, dest)
+            first_tmp = root / "first-temp"
+            second_tmp = root / "second-temp"
+            first_tmp.mkdir()
+            second_tmp.mkdir()
+            child_env = {"TMPDIR": str(second_tmp)}
+            with patch.dict(os.environ, {"TMPDIR": str(first_tmp)}), sync_delivery.target_lock(target):
+                self.try_lock(alias, code=9, env=child_env)
+            self.try_lock(alias, code=0, env=child_env)
+            self.assertEqual((target / "index.html").read_bytes(), b"old")
+
+    @unittest.skipUnless(sys.platform == "darwin", "需要 macOS Unicode 路径别名")
+    def test_macos_unicode_alias_overlap_and_lock(self):
+        target = self.root / "café"
+        alias = self.root / "cafe\u0301"
+        with sync_delivery.target_lock(target):
+            target.mkdir()
+            if not alias.exists():
+                self.skipTest("测试卷区分 Unicode 规范化形式")
+            self.try_lock(alias, code=9)
+        with self.assertRaisesRegex(ValueError, "互不包含"):
+            sync_delivery.sync(target, alias)
+
+    def test_lock_stays_shared_while_missing_target_is_created(self):
+        target = self.root / "new" / "target"
+        physical = self.root.resolve() / "new" / "target"
+        with sync_delivery.target_lock(target):
+            self.try_lock(physical, code=9)
+            target.parent.mkdir()
+            self.try_lock(physical, code=9)
+            target.mkdir()
+            self.try_lock(physical, code=9)
+        self.try_lock(physical, code=0)
+
+    def test_lock_directory_links_are_rejected(self):
+        self.source.mkdir()
+        (self.source / "index.html").write_bytes(b"new")
+        outside = self.root / "outside"
+        outside.mkdir()
+        self.lock_dir.parent.mkdir(parents=True)
+        link_directory(self.lock_dir, outside)
+        self.sync(code=None)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertFalse(self.target.exists())
+
+    @unittest.skipIf(os.name == "nt", "需要 POSIX 目录权限")
+    def test_lock_directory_must_be_private(self):
+        self.source.mkdir()
+        (self.source / "index.html").write_bytes(b"new")
+        self.lock_dir.mkdir(parents=True)
+        self.lock_dir.chmod(0o750)
+        self.sync(code=None)
+        self.assertEqual(list(self.lock_dir.iterdir()), [])
+        self.assertFalse(self.target.exists())
+
+    def test_lock_file_links_are_rejected(self):
+        self.source.mkdir()
+        (self.source / "index.html").write_bytes(b"new")
+        outside = self.root / "outside"
+        outside.write_bytes(b"keep")
+        with sync_delivery.target_lock(self.target):
+            pass
+        lock_files = list(self.lock_dir.iterdir())
+        self.assertTrue(lock_files)
+        for lock in lock_files:
+            lock.unlink()
+            try:
+                lock.symlink_to(outside)
+            except OSError as error:
+                self.skipTest(f"文件符号链接不可用: {error}")
+        self.sync(code=None)
+        self.assertEqual(outside.read_bytes(), b"keep")
+        self.assertFalse(self.target.exists())
 
     def test_file_links(self):
         self.source.mkdir()
@@ -193,9 +362,6 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(outside.read_bytes(), b"private")
 
     def test_lock_rollback_and_retry(self):
-        spec = importlib.util.spec_from_file_location("sync_delivery", SCRIPTS / "sync_delivery.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
         self.source.mkdir()
         self.target.mkdir()
         (self.source / "index.html").write_bytes(b"new")
@@ -206,17 +372,17 @@ class CheckpointTests(unittest.TestCase):
         (self.target / "旧-三维图解.html").write_bytes(b"old entry")
         other = self.root / "hardlink"
         os.link(self.target / "style.css", other)
-        with module.target_lock(self.target):
+        with sync_delivery.target_lock(self.target):
             self.sync(code=None)
         replace = Path.replace
 
-        def fail_on_entry(path, target):
+        def fail_on_entry(path: Path, target: Path):
             if path.name == "index.html":
                 raise PermissionError("locked entry")
             return replace(path, target)
 
         with patch.object(Path, "replace", fail_on_entry), self.assertRaises(PermissionError):
-            module.sync(self.source, self.target)
+            sync_delivery.sync(self.source, self.target)
         self.assertCountEqual([p.name for p in self.target.iterdir()], ["style.css", "旧-三维图解.html"])
         self.assertEqual((self.target / "style.css").read_bytes(), b"old css")
         self.sync()

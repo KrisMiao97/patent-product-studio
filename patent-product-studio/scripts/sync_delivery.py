@@ -1,17 +1,26 @@
-"""Copy one runnable project to its delivery directory. Requires Python 3.9+."""
+"""Copy one runnable project to its delivery directory. Requires Python 3.9+.
+
+Reject static links and coordinate concurrent syncs. Path checks do not sandbox
+a same-user process that deliberately replaces directories during a sync.
+"""
+
+from __future__ import annotations
+
 import argparse
-from contextlib import contextmanager
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import stat
+import sys
 import tempfile
-
+import unicodedata
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
 
 NAMED_ENTRY = re.compile(r".+-三维(?:对比)?图解\.html", re.IGNORECASE)
+SYSTEM_TEMP_ROOTS = {("tmp",), ("var",), ("private", "tmp"), ("private", "var")}
 
 
 class RecoveryError(OSError):
@@ -22,7 +31,7 @@ def is_entry(name):
     return os.path.normcase(name) == "index.html" or NAMED_ENTRY.fullmatch(name) is not None
 
 
-def file_mode(path):
+def checked_stat(path: Path) -> os.stat_result | None:
     """lstat also sees dangling links and Windows junctions on Python 3.9."""
     try:
         info = path.lstat()
@@ -31,14 +40,85 @@ def file_mode(path):
     if (stat.S_ISLNK(info.st_mode) or
             getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         raise ValueError(f"链接或重解析点不能参与同步：{path}")
-    return info.st_mode
+    return info
 
 
-def checked_path(path):
+def file_mode(path: Path) -> int | None:
+    info = checked_stat(path)
+    return info.st_mode if info is not None else None
+
+
+def absolute_path(path: Path) -> Path:
+    if ".." in path.parts:
+        raise ValueError(f"同步路径不能包含 ..：{path}")
     absolute = Path.cwd() / path
-    for part in (*reversed(absolute.parents), absolute):
-        file_mode(part)
-    return absolute.resolve()
+    if not absolute.is_absolute():
+        raise ValueError(f"无法确定同步路径的盘符：{path}")
+    if os.name == "nt" and any(part.endswith((".", " ")) for part in absolute.parts[1:]):
+        raise ValueError(f"Windows 同步路径的目录名不能以空格或点结尾：{path}")
+    if sys.platform == "darwin" and absolute.parts[1:2] in {("tmp",), ("var",)}:
+        name = absolute.parts[1]
+        alias = Path("/") / name
+        info = alias.lstat()
+        if stat.S_ISLNK(info.st_mode) and info.st_uid == 0:
+            destination = f"private/{name}"
+            if os.readlink(alias) in (destination, f"/{destination}"):
+                absolute = Path("/") / destination / Path(*absolute.parts[2:])
+    return absolute
+
+
+def sync_endpoint(path: Path) -> Path:
+    absolute = absolute_path(path)
+    parts = absolute.parts[1:]
+    if sys.platform == "darwin":
+        parts = tuple(part.casefold() for part in parts)
+    if not parts or (os.name != "nt" and parts in SYSTEM_TEMP_ROOTS):
+        raise ValueError(f"系统根目录和临时根目录不能参与同步：{path}")
+    return absolute
+
+
+def directory_chain(path: Path, *, create_mode: int | None = None) -> list[Path]:
+    """Check from the root down; only a missing tail can be created."""
+    existing = []
+    for part in (*reversed(path.parents), path):
+        mode = file_mode(part)
+        if mode is None:
+            if create_mode is None:
+                break
+            if part == Path(path.anchor):
+                raise ValueError(f"路径根目录不存在：{part}")
+            try:
+                part.mkdir(mode=create_mode)
+            except FileExistsError:
+                pass
+            mode = file_mode(part)
+        if mode is None or not stat.S_ISDIR(mode):
+            raise ValueError(f"路径不是目录：{part}")
+        existing.append(part)
+    return existing
+
+
+def path_identity(path: Path) -> tuple[int, int]:
+    info = path.lstat()
+    return info.st_dev, info.st_ino
+
+
+def check_endpoints(source: Path, target: Path) -> None:
+    source_dirs = directory_chain(source)
+    if source not in source_dirs:
+        raise ValueError(f"源目录不存在：{source}")
+    target_dirs = directory_chain(target)
+    if (path_identity(source) in {path_identity(part) for part in target_dirs} or
+            (target in target_dirs and path_identity(target) in
+             {path_identity(part) for part in source_dirs})):
+        raise ValueError("源与目标须为互不包含的不同目录")
+
+
+def check_source_file(path: Path) -> None:
+    directory_chain(path.parent)
+    mode = file_mode(path)
+    if mode is None or not stat.S_ISREG(mode):
+        raise ValueError(f"源项目包含非常规文件或文件已不存在：{path}")
 
 
 def project_files(source):
@@ -90,21 +170,62 @@ def check_target(target, dirs, files, entry):
     return conflicts
 
 
+def lock_keys(target: Path, ancestors: list[Path]):
+    # Keep keys for earlier ancestors too, so creating any part of a missing
+    # tail under lock cannot change the keys another sync can contend on.
+    for ancestor in reversed(ancestors):
+        relative = target.relative_to(ancestor).parts
+        fold_case = os.name == "nt"
+        if relative and sys.platform == "darwin":
+            # Darwin's _PC_CASE_SENSITIVE, which Python omits from pathconf_names.
+            fold_case = os.pathconf(ancestor, 11) == 0
+        segments = [
+            unicodedata.normalize("NFC", os.path.normcase(part).casefold() if fold_case else part)
+            for part in relative
+        ]
+        payload = json.dumps((*path_identity(ancestor), segments)).encode("ascii")
+        yield hashlib.sha256(payload).hexdigest()
+
+
+def check_lock_file(path: Path, info: os.stat_result) -> None:
+    if not stat.S_ISREG(info.st_mode) or (os.name != "nt" and info.st_uid != os.getuid()):
+        raise ValueError(f"同步锁文件须为当前用户的常规文件：{path}")
+
+
 @contextmanager
-def target_lock(target):
-    # OS releases the lock if the process exits. Keep the lock inode between runs.
-    key = hashlib.sha256(os.fsencode(os.path.normcase(str(target)))).hexdigest()
-    lock_dir = Path(tempfile.gettempdir()) / "patent-product-studio-sync-locks"
-    lock_dir.mkdir(mode=0o700, exist_ok=True)
-    lock_path = checked_path(lock_dir / key)
-    with lock_path.open("a+b") as lock:
-        if os.name == "nt":
-            import msvcrt
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+def target_lock(target: Path):
+    target = sync_endpoint(target)
+    ancestors = directory_chain(target)
+    if not ancestors:
+        raise ValueError(f"目标路径根目录不存在：{target}")
+    cache = os.environ.get("LOCALAPPDATA" if os.name == "nt" else "XDG_CACHE_HOME")
+    cache_root = Path(cache) if cache else Path.home() / ".cache"
+    if not cache_root.is_absolute():
+        raise ValueError(f"同步锁缓存须为绝对路径：{cache_root}")
+    lock_dir = absolute_path(cache_root / "patent-product-studio" / "sync-locks")
+    directory_chain(lock_dir, create_mode=0o700)
+    info = lock_dir.lstat()
+    if os.name != "nt" and (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & ~0o700):
+        raise ValueError(f"同步锁目录须归当前用户所有，权限不宽于 0700：{lock_dir}")
+
+    # The OS releases locks on exit. Keep the files so contenders share the inode.
+    with ExitStack() as locks:
+        for key in lock_keys(target, ancestors):
+            lock_path = lock_dir / key
+            info = checked_stat(lock_path)
+            if info is not None:
+                check_lock_file(lock_path, info)
+            lock = locks.enter_context(lock_path.open("a+b"))
+            check_lock_file(lock_path, os.fstat(lock.fileno()))
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
 
 
@@ -153,14 +274,14 @@ def install_existing(staged, backup, target, dirs, files, entry, conflicts):
         raise
 
 
-def sync(source, target):
-    source, target = checked_path(source), checked_path(target)
-    if not source.is_dir() or source == target or source in target.parents or target in source.parents:
-        raise ValueError("源须为目录，且源与目标须为互不包含的不同目录")
+def sync(source: Path, target: Path):
+    source, target = sync_endpoint(source), sync_endpoint(target)
+    check_endpoints(source, target)
     with target_lock(target):
+        check_endpoints(source, target)
         dirs, files, entry = project_files(source)
         check_target(target, dirs, files, entry)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        directory_chain(target.parent, create_mode=0o777)
         temp = Path(tempfile.mkdtemp(prefix=".studio-sync-", dir=target.parent))
         cleanup = True
         try:
@@ -169,12 +290,12 @@ def sync(source, target):
             for relative in dirs:
                 (staged / relative).mkdir()
             for relative in files:
-                checked_path(source / relative)
+                check_source_file(source / relative)
                 shutil.copy2(source / relative, staged / relative, follow_symlinks=False)
                 file_mode(staged / relative)
-            checked_path(target)
+            directory_chain(target)
             conflicts = check_target(target, dirs, files, entry)
-            if not target.exists():
+            if file_mode(target) is None:
                 staged.rename(target)
             else:
                 install_existing(staged, temp / "previous", target, dirs, files, entry, conflicts)

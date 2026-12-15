@@ -2,7 +2,7 @@
 name: patent-product-studio
 description: 根据具体型号的公开专利、说明书、照片或维修资料制作三维交互网页，演示拆装、工作过程及同型号配件或工况的双栏对比，可按需导出带专利附图的 MP4。适用于产品原理讲解、三维拆解（3D teardown）和基于 Three.js 的专利可视化（patent visualization）。
 metadata:
-  version: "1.6.8"
+  version: "1.6.9"
 ---
 
 # 专利产品三维图解

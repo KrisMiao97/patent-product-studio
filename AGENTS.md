@@ -26,15 +26,15 @@
 
 ## 高频入口命令速查
 
-- Python 单测：`python -B -m unittest discover -s patent-product-studio/tests -p "test_*.py"`
-- 生成新产品脚手架（输出至临时或工作目录）：`python patent-product-studio/scripts/new_project.py "<目录>" --product "<产品名>"`
-- 静态交付核验（无浏览器环境）：`node patent-product-studio/scripts/verify_delivery.cjs --strict --static-only "<项目目录>"`
-- 完整网页交付核验：`node patent-product-studio/scripts/verify_delivery.cjs --strict --web-only "<项目目录>"`
+- Python 单测：`python3 -B -m unittest discover -s patent-product-studio/tests -p "test_*.py"`
+- 生成新产品脚手架（输出至临时或工作目录）：`python3 patent-product-studio/scripts/new_project.py "<目录>" --product "<产品名>"`
+- 静态交付核验（无浏览器环境）：`node patent-product-studio/scripts/verify_delivery.cjs "<主页面.html>" "<输出目录>" --strict --web-only --static-only`
+- 完整网页交付核验：`node patent-product-studio/scripts/verify_delivery.cjs "<主页面.html>" "<输出目录>" --strict --web-only`
 
 ## 开发约定（oil-dev）
 
-- 快测：`python -B -m unittest discover -s patent-product-studio/tests -p "{target}"`
-- 重测：`node patent-product-studio/scripts/verify_delivery.cjs --strict`
-- 门禁：`python -B -m unittest discover -s patent-product-studio/tests -p "test_*.py"`
+- 快测：`python3 -B -m unittest discover -s patent-product-studio/tests -p "{target}"`
+- 重测：`node patent-product-studio/scripts/verify_delivery.cjs "<主页面.html>" "<输出目录>" --strict --web-only`
+- 门禁：`python3 -B -m unittest discover -s patent-product-studio/tests -p "test_*.py"`
 - 高风险：`patent-product-studio/SKILL.md`、`patent-product-studio/scripts/verify_delivery.cjs`、`patent-product-studio/scripts/package_workbuddy.py`、`patent-product-studio/templates/shared/**`
 - 禁改：`downloads/`
