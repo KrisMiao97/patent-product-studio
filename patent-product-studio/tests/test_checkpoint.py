@@ -203,11 +203,10 @@ class CheckpointTests(unittest.TestCase):
 
         # Present the two real hard links with names a case-sensitive volume can store.
         entries = [self.target / entry, self.target / other]
-        with (patch.object(Path, "iterdir", return_value=entries), patch.object(Path, "lstat", lstat),
-              patch.object(sync_delivery, "case_insensitive", return_value=False)):
+        with patch.object(Path, "iterdir", return_value=entries), patch.object(Path, "lstat", lstat):
             for files in ([entry], [entry, other]):
                 with self.subTest(files=files):
-                    alias, conflicts = sync_delivery.check_target(self.target, [], files, entry)
+                    alias, conflicts = sync_delivery.check_target(self.target, [], files, entry, case_insensitive=False)
                     self.assertIsNone(alias)
                     self.assertEqual(conflicts, [])
 
@@ -224,19 +223,42 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual([item.name for item in self.target.iterdir()], [entry.name])
         self.assertEqual(Path(report["entry"]).read_bytes(), b"new entry")
 
-    def test_cleanup_conflict_with_non_entry_source_file_is_rejected_before_staging(self):
+    def test_case_insensitive_destinations_reject_two_entries_before_staging(self):
         self.source.mkdir()
-        self.target.mkdir()
         (self.source / "产品-三维图解.html").write_bytes(b"new entry")
         (self.source / "Index.html").write_bytes(b"ordinary file")
-        (self.target / "index.html").write_bytes(b"old entry")
-        if not (self.target / "Index.html").exists():
+        if not sync_delivery.target_is_case_insensitive(self.root.resolve()):
             self.skipTest("测试卷区分大小写")
-        with (patch.object(sync_delivery.tempfile, "mkdtemp", side_effect=AssertionError("staging began")),
-              self.assertRaisesRegex(ValueError, "旧入口清理与本次同步文件冲突：index.html → Index.html")):
-            sync_delivery.sync(self.source, self.target)
-        self.assertEqual([item.name for item in self.target.iterdir()], ["index.html"])
-        self.assertEqual((self.target / "index.html").read_bytes(), b"old entry")
+        empty = self.root / "empty"
+        empty.mkdir()
+        occupied = self.root / "occupied"
+        occupied.mkdir()
+        (occupied / "index.html").write_bytes(b"old entry")
+        with patch.object(sync_delivery.tempfile, "mkdtemp", side_effect=AssertionError("staging began")):
+            for target in (self.target, empty, occupied):
+                with self.subTest(target=target.name):
+                    with self.assertRaises(ValueError) as error:
+                        sync_delivery.sync(self.source, target)
+                    self.assertEqual(str(error.exception), "源项目根目录须有且仅有一个主入口")
+        self.assertFalse(self.target.exists())
+        self.assertEqual(list(empty.iterdir()), [])
+        self.assertEqual([item.name for item in occupied.iterdir()], ["index.html"])
+        self.assertEqual((occupied / "index.html").read_bytes(), b"old entry")
+
+    def test_case_sensitive_destination_preserves_mixed_case_file_on_repeat_sync(self):
+        self.source.mkdir()
+        entry = "产品-三维图解.html"
+        contents = {entry: b"named entry", "Index.html": b"ordinary file"}
+        for name, data in contents.items():
+            (self.source / name).write_bytes(data)
+        with patch.object(sync_delivery, "target_is_case_insensitive", return_value=False) as detect:
+            for attempt in (1, 2):
+                with self.subTest(attempt=attempt):
+                    report = sync_delivery.sync(self.source, self.target)
+                    self.assertEqual(Path(report["entry"]).name, entry)
+                    self.assertEqual(report["removedConflictingEntries"], [])
+                    self.assertEqual({item.name: item.read_bytes() for item in self.target.iterdir()}, contents)
+            self.assertEqual(detect.call_count, 2)
 
     def test_post_install_conflict_check_never_removes_new_entry(self):
         self.source.mkdir()
@@ -532,8 +554,9 @@ class CheckpointTests(unittest.TestCase):
                 raise PermissionError("locked entry")
             return replace(path, target)
 
-        with patch.object(Path, "replace", fail_on_entry), self.assertRaisesRegex(PermissionError, "^locked entry$"):
+        with patch.object(Path, "replace", fail_on_entry), self.assertRaises(PermissionError) as error:
             sync_delivery.sync(self.source, self.target)
+        self.assertEqual(str(error.exception), "locked entry")
         self.assertCountEqual([p.name for p in self.target.iterdir()], ["style.css", "旧-三维图解.html"])
         self.assertEqual((self.target / "style.css").read_bytes(), b"old css")
         self.sync()

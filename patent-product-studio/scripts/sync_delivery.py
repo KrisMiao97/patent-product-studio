@@ -33,8 +33,9 @@ class LockBusyError(BlockingIOError):
     """Another sync holds the requested lock."""
 
 
-def is_entry(name):
-    return os.path.normcase(name) == "index.html" or NAMED_ENTRY.fullmatch(name) is not None
+def is_entry(name: str, *, case_insensitive: bool) -> bool:
+    default_name = name.casefold() if case_insensitive else name
+    return default_name == "index.html" or NAMED_ENTRY.fullmatch(name) is not None
 
 
 def checked_stat(path: Path) -> os.stat_result | None:
@@ -157,7 +158,7 @@ def check_source_file(path: Path) -> None:
         raise ValueError(f"源项目包含非常规文件或文件已不存在：{path}")
 
 
-def project_files(source):
+def project_files(source, *, case_insensitive: bool):
     dirs, files = [], []
 
     def visit(folder):
@@ -173,7 +174,7 @@ def project_files(source):
                 raise ValueError(f"源项目包含非常规文件：{item}")
 
     visit(source)
-    entries = [p for p in files + dirs if len(p.parts) == 1 and is_entry(p.name)]
+    entries = [p for p in files + dirs if len(p.parts) == 1 and is_entry(p.name, case_insensitive=case_insensitive)]
     if len(entries) != 1:
         raise ValueError("源项目根目录须有且仅有一个主入口")
     entry = entries[0]
@@ -187,6 +188,10 @@ def case_insensitive(directory: Path) -> bool:
         # Darwin's _PC_CASE_SENSITIVE, which Python omits from pathconf_names.
         return os.pathconf(directory, 11) == 0
     return os.name == "nt"
+
+
+def target_is_case_insensitive(target: Path) -> bool:
+    return case_insensitive(directory_chain(target)[-1])
 
 
 def find_entry_alias(
@@ -210,7 +215,7 @@ def find_entry_alias(
     raise ValueError(f"无法确认目标主入口的唯一拼写别名：{target / entry}")
 
 
-def check_target(target, dirs, files, entry):
+def check_target(target, dirs, files, entry, *, case_insensitive: bool):
     mode = file_mode(target)
     if mode is None:
         return None, []
@@ -224,23 +229,22 @@ def check_target(target, dirs, files, entry):
     items = sorted(target.iterdir())
     existing_names = {item.name for item in items}
     root_files = {relative.name: checked_stat(target / relative) for relative in files if len(relative.parts) == 1}
-    fold_case = case_insensitive(target)
-    alias = find_entry_alias(target, entry, existing_names, root_files[entry.name], fold_case)
+    alias = find_entry_alias(target, entry, existing_names, root_files[entry.name], case_insensitive)
     alias_name = alias.name if alias is not None else None
-    old_default = checked_stat(target / "index.html") if fold_case and "index.html" not in existing_names else None
+    old_default = (
+        checked_stat(target / "index.html") if case_insensitive and "index.html" not in existing_names else None
+    )
     conflicts = []
     for item in items:
         if item.name == entry.name:
             continue
         renames_entry = item.name == alias_name
-        recognized = item.name == "index.html" or NAMED_ENTRY.fullmatch(item.name) is not None
-        possible_default_alias = old_default is not None and item.name.casefold() == "index.html"
-        if not recognized and not possible_default_alias and not renames_entry:
+        if not renames_entry and not is_entry(item.name, case_insensitive=case_insensitive):
             continue
         info = checked_stat(item)
         if info is None:
             continue
-        if (not recognized and not renames_entry
+        if (not renames_entry and item.name != "index.html" and item.name.casefold() == "index.html"
                 and (old_default is None or not os.path.samestat(info, old_default))):
             continue
         if not stat.S_ISREG(info.st_mode):
@@ -420,8 +424,9 @@ def sync(source: Path, target: Path):
     check_endpoints(source, target)
     with target_lock(target):
         check_endpoints(source, target)
-        dirs, files, entry = project_files(source)
-        check_target(target, dirs, files, entry)
+        fold_case = target_is_case_insensitive(target)
+        dirs, files, entry = project_files(source, case_insensitive=fold_case)
+        check_target(target, dirs, files, entry, case_insensitive=fold_case)
         created_parents = []
         temp = None
         keep_recovery = committed = False
@@ -438,7 +443,7 @@ def sync(source: Path, target: Path):
                 shutil.copy2(source / relative, staged_file, follow_symlinks=False)
                 file_mode(staged_file)
             directory_chain(target)
-            alias, conflicts = check_target(target, dirs, files, entry)
+            alias, conflicts = check_target(target, dirs, files, entry, case_insensitive=fold_case)
             if file_mode(target) is None:
                 staged.rename(target)
             else:
