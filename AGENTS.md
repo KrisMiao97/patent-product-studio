@@ -29,7 +29,7 @@
 - Python 单测：`python3 -B -m unittest discover -s patent-product-studio/tests -p "test_*.py"`
 - 生成新产品脚手架（输出至临时或工作目录）：`python3 patent-product-studio/scripts/new_project.py "<目录>" --product "<产品名>"`
 - 静态交付核验（无浏览器环境）：`node patent-product-studio/scripts/verify_delivery.cjs "<主页面.html>" "<输出目录>" --strict --web-only --static-only`
-- 完整网页交付核验：`node patent-product-studio/scripts/verify_delivery.cjs "<主页面.html>" "<输出目录>" --strict --web-only`
+- 完整网页交付核验：`node patent-product-studio/scripts/verify_delivery.cjs "<主页面.html>" "<输出目录>" --strict --web-only`。两种核验均使用尚不存在的独立输出目录，完整网页核验须查阅报告中的 `layers.web.status` 并确认其为 `passed`。
 
 ## 开发约定（oil-dev）
 

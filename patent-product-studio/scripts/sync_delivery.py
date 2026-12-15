@@ -7,6 +7,7 @@ a same-user process that deliberately replaces directories during a sync.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -21,10 +22,15 @@ from pathlib import Path
 
 NAMED_ENTRY = re.compile(r".+-三维(?:对比)?图解\.html", re.IGNORECASE)
 SYSTEM_TEMP_ROOTS = {("tmp",), ("var",), ("private", "tmp"), ("private", "var")}
+LINK_COPY_ERRORS = {errno.EXDEV, errno.EPERM, errno.EACCES, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}
 
 
 class RecoveryError(OSError):
     """Rollback was interrupted; retain the staging directory and its original files."""
+
+
+class LockBusyError(BlockingIOError):
+    """Another sync holds the requested lock."""
 
 
 def is_entry(name):
@@ -77,7 +83,9 @@ def sync_endpoint(path: Path) -> Path:
     return absolute
 
 
-def directory_chain(path: Path, *, create_mode: int | None = None) -> list[Path]:
+def directory_chain(
+    path: Path, *, create_mode: int | None = None, created: list[tuple[Path, os.stat_result]] | None = None
+) -> list[Path]:
     """Check from the root down; only a missing tail can be created."""
     existing = []
     for part in (*reversed(path.parents), path):
@@ -91,6 +99,9 @@ def directory_chain(path: Path, *, create_mode: int | None = None) -> list[Path]
                 part.mkdir(mode=create_mode)
             except FileExistsError:
                 pass
+            else:
+                if created is not None:
+                    created.append((part, part.lstat()))
             mode = file_mode(part)
         if mode is None or not stat.S_ISDIR(mode):
             raise ValueError(f"路径不是目录：{part}")
@@ -103,13 +114,38 @@ def path_identity(path: Path) -> tuple[int, int]:
     return info.st_dev, info.st_ino
 
 
+def reject_reserved_identities(*endpoints: Path) -> None:
+    if os.name == "nt":
+        return
+    root = Path("/")
+    system_roots = [root, *(root.joinpath(*parts) for parts in SYSTEM_TEMP_ROOTS)]
+    if sys.platform == "darwin":
+        system_roots.append(Path("/System/Volumes/Data"))
+    reserved = set()
+    for system_root in system_roots:
+        try:
+            info = system_root.stat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            reserved.add((info.st_dev, info.st_ino))
+    for endpoint in endpoints:
+        if path_identity(endpoint) in reserved:
+            raise ValueError(f"系统根目录和临时根目录不能参与同步：{endpoint}")
+
+
 def check_endpoints(source: Path, target: Path) -> None:
     source_dirs = directory_chain(source)
     if source not in source_dirs:
         raise ValueError(f"源目录不存在：{source}")
     target_dirs = directory_chain(target)
+    target_exists = target in target_dirs
+    if target_exists:
+        reject_reserved_identities(source, target)
+    else:
+        reject_reserved_identities(source)
     if (path_identity(source) in {path_identity(part) for part in target_dirs} or
-            (target in target_dirs and path_identity(target) in
+            (target_exists and path_identity(target) in
              {path_identity(part) for part in source_dirs})):
         raise ValueError("源与目标须为互不包含的不同目录")
 
@@ -157,16 +193,23 @@ def check_target(target, dirs, files, entry):
             mode = file_mode(target / relative)
             if mode is not None and not expected(mode):
                 raise ValueError(f"目标文件与目录类型冲突：{target / relative}")
+    current_entry = checked_stat(target / entry)
     conflicts = []
     for item in sorted(target.iterdir()):
-        if is_entry(item.name):
-            mode = file_mode(item)
-            if mode is None:
-                continue
-            if not stat.S_ISREG(mode):
-                raise ValueError(f"旧入口不是常规文件：{item}")
-            if item != target / entry:
-                conflicts.append(Path(item.name))
+        if item.name == entry.name:
+            continue
+        recognized = is_entry(item.name)
+        possible_index_alias = entry.name == "index.html" and item.name.casefold() == entry.name
+        if not recognized and not possible_index_alias:
+            continue
+        info = checked_stat(item)
+        if info is None:
+            continue
+        if not recognized and (current_entry is None or not os.path.samestat(info, current_entry)):
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"旧入口不是常规文件：{item}")
+        conflicts.append(Path(item.name))
     return conflicts
 
 
@@ -192,12 +235,32 @@ def check_lock_file(path: Path, info: os.stat_result) -> None:
         raise ValueError(f"同步锁文件须为当前用户的常规文件：{path}")
 
 
+def acquire_lock(fd: int, lock_path: Path) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        # The Windows CRT reports a lock violation as EACCES from locking().
+        if (error.errno in {errno.EAGAIN, errno.EWOULDBLOCK} or
+                (os.name == "nt" and (error.errno == errno.EACCES or getattr(error, "winerror", None) == 33))):
+            raise LockBusyError(error.errno or errno.EAGAIN, f"目标正在由另一个进程同步：{lock_path}") from error
+        raise
+
+
 @contextmanager
 def target_lock(target: Path):
     target = sync_endpoint(target)
     ancestors = directory_chain(target)
     if not ancestors:
         raise ValueError(f"目标路径根目录不存在：{target}")
+    if target in ancestors:
+        reject_reserved_identities(target)
     cache = os.environ.get("LOCALAPPDATA" if os.name == "nt" else "XDG_CACHE_HOME")
     cache_root = Path(cache) if cache else Path.home() / ".cache"
     if not cache_root.is_absolute():
@@ -217,34 +280,44 @@ def target_lock(target: Path):
                 check_lock_file(lock_path, info)
             lock = locks.enter_context(lock_path.open("a+b"))
             check_lock_file(lock_path, os.fstat(lock.fileno()))
-            if os.name == "nt":
-                import msvcrt
-
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock.seek(0)
+            acquire_lock(lock.fileno(), lock_path)
         yield
+
+
+def save_original(dest: Path, saved: Path) -> None:
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(dest, saved)
+    except FileExistsError:
+        raise
+    except OSError as error:
+        if error.errno not in LINK_COPY_ERRORS:
+            raise
+        with dest.open("rb") as original, saved.open("xb") as copy:
+            shutil.copyfileobj(original, copy)
+        shutil.copystat(dest, saved)
 
 
 def install_existing(staged, backup, target, dirs, files, entry, conflicts):
     """Commit the entry after its assets. Restore replaced files on ordinary I/O errors."""
     created_dirs, changed = [], []
+    removed = set()
     backup.mkdir()
 
-    def save(relative):
+    def remember(relative, category):
         dest = target / relative
-        if file_mode(dest) is None:
-            return None
-        saved = backup / relative
-        saved.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            os.link(dest, saved)
-        except OSError:
-            shutil.copy2(dest, saved)
-        return saved
+        previous = checked_stat(dest)
+        saved = None
+        if previous is not None:
+            saved = backup / category / relative
+            save_original(dest, saved)
+        changed.append((dest, saved, previous))
+
+    def remove_conflict(relative):
+        remember(relative, "conflicts")
+        (target / relative).unlink()
+        removed.add(relative.name)
 
     try:
         for relative in dirs:
@@ -252,26 +325,60 @@ def install_existing(staged, backup, target, dirs, files, entry, conflicts):
             if file_mode(dest) is None:
                 dest.mkdir()
                 created_dirs.append(dest)
-        for relative in [p for p in files if p != entry] + [entry]:
-            saved = save(relative)
-            (staged / relative).replace(target / relative)
-            changed.append((target / relative, saved))
+        for relative in files:
+            if relative != entry:
+                remember(relative, "files")
+                (staged / relative).replace(target / relative)
+
+        # Free a case/Unicode alias before installing the entry under its new name.
+        entry_path = target / entry
+        previous_entry = checked_stat(entry_path)
         for relative in conflicts:
-            saved = backup / relative
-            (target / relative).replace(saved)
-            changed.append((target / relative, saved))
+            old = checked_stat(target / relative)
+            if (relative.name != entry.name and old is not None and previous_entry is not None
+                    and os.path.samestat(old, previous_entry)):
+                remove_conflict(relative)
+
+        remember(entry, "files")
+        (staged / entry).replace(entry_path)
+        installed = entry_path.lstat()
+        for relative in conflicts:
+            old = checked_stat(target / relative)
+            if old is not None and not os.path.samestat(old, installed):
+                remove_conflict(relative)
     except BaseException:
         try:
-            for dest, saved in reversed(changed):
-                if saved is None:
-                    dest.unlink()
-                else:
+            for dest, saved, previous in reversed(changed):
+                current = checked_stat(dest)
+                if previous is None:
+                    if current is not None:
+                        dest.unlink()
+                elif current is None or not os.path.samestat(current, previous):
+                    assert saved is not None
                     saved.replace(dest)
             for directory in reversed(created_dirs):
                 directory.rmdir()
-        except OSError as error:
+        except BaseException as error:
             raise RecoveryError(f"回滚未完成，原文件备份见 {backup}：{error}") from error
         raise
+    return [relative for relative in conflicts if relative.name in removed]
+
+
+def remove_empty_parents(created: list[tuple[Path, os.stat_result]]) -> None:
+    for directory, original in reversed(created):
+        try:
+            current = directory.lstat()
+            if stat.S_ISDIR(current.st_mode) and os.path.samestat(current, original):
+                directory.rmdir()
+        except OSError:
+            pass
+
+
+def stage_path(staged: Path, relative: Path) -> Path:
+    path = staged / relative
+    if file_mode(path) is not None:
+        raise ValueError(f"暂存路径发生大小写或 Unicode 名称冲突：{relative}")
+    return path
 
 
 def sync(source: Path, target: Path):
@@ -281,30 +388,39 @@ def sync(source: Path, target: Path):
         check_endpoints(source, target)
         dirs, files, entry = project_files(source)
         check_target(target, dirs, files, entry)
-        directory_chain(target.parent, create_mode=0o777)
-        temp = Path(tempfile.mkdtemp(prefix=".studio-sync-", dir=target.parent))
-        cleanup = True
+        created_parents = []
+        temp = None
+        keep_recovery = committed = False
         try:
+            directory_chain(target.parent, create_mode=0o777, created=created_parents)
+            temp = Path(tempfile.mkdtemp(prefix=".studio-sync-", dir=target.parent))
             staged = temp / "project"
             staged.mkdir()
             for relative in dirs:
-                (staged / relative).mkdir()
+                stage_path(staged, relative).mkdir()
             for relative in files:
                 check_source_file(source / relative)
-                shutil.copy2(source / relative, staged / relative, follow_symlinks=False)
-                file_mode(staged / relative)
+                staged_file = stage_path(staged, relative)
+                shutil.copy2(source / relative, staged_file, follow_symlinks=False)
+                file_mode(staged_file)
             directory_chain(target)
             conflicts = check_target(target, dirs, files, entry)
             if file_mode(target) is None:
                 staged.rename(target)
             else:
-                install_existing(staged, temp / "previous", target, dirs, files, entry, conflicts)
+                conflicts = install_existing(staged, temp / "previous", target, dirs, files, entry, conflicts)
+            committed = True
         except RecoveryError:
-            cleanup = False
+            keep_recovery = True
             raise
         finally:
-            if cleanup:
-                shutil.rmtree(temp)
+            if not keep_recovery:
+                try:
+                    if temp is not None:
+                        shutil.rmtree(temp)
+                finally:
+                    if not committed:
+                        remove_empty_parents(created_parents)
     return {"entry": str(target / entry), "syncedFiles": [p.as_posix() for p in files],
             "removedConflictingEntries": [p.name for p in conflicts]}
 
