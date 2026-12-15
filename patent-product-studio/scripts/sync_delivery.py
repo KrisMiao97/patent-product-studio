@@ -182,10 +182,38 @@ def project_files(source):
     return dirs, files, entry
 
 
+def case_insensitive(directory: Path) -> bool:
+    if sys.platform == "darwin":
+        # Darwin's _PC_CASE_SENSITIVE, which Python omits from pathconf_names.
+        return os.pathconf(directory, 11) == 0
+    return os.name == "nt"
+
+
+def find_entry_alias(
+    target: Path, entry: Path, existing_names: set[str], current_entry: os.stat_result | None, fold_case: bool
+) -> Path | None:
+    if entry.name in existing_names or current_entry is None:
+        return None
+    # Use spelling as well as identity. Other names of a hard-linked file
+    # can be independent directory entries, even on a case-insensitive volume.
+    for fold in (True,) if fold_case else (False, True):
+        name = unicodedata.normalize("NFC", entry.name.casefold() if fold else entry.name)
+        candidates = [
+            old for old in existing_names
+            if unicodedata.normalize("NFC", old.casefold() if fold else old) == name
+            and os.path.samestat((target / old).lstat(), current_entry)
+        ]
+        if len(candidates) == 1:
+            return Path(candidates[0])
+        if candidates:
+            break
+    raise ValueError(f"无法确认目标主入口的唯一拼写别名：{target / entry}")
+
+
 def check_target(target, dirs, files, entry):
     mode = file_mode(target)
     if mode is None:
-        return []
+        return None, []
     if not stat.S_ISDIR(mode):
         raise ValueError(f"目标不是目录：{target}")
     for paths, expected in ((dirs, stat.S_ISDIR), (files, stat.S_ISREG)):
@@ -193,24 +221,38 @@ def check_target(target, dirs, files, entry):
             mode = file_mode(target / relative)
             if mode is not None and not expected(mode):
                 raise ValueError(f"目标文件与目录类型冲突：{target / relative}")
-    current_entry = checked_stat(target / entry)
+    items = sorted(target.iterdir())
+    existing_names = {item.name for item in items}
+    root_files = {relative.name: checked_stat(target / relative) for relative in files if len(relative.parts) == 1}
+    fold_case = case_insensitive(target)
+    alias = find_entry_alias(target, entry, existing_names, root_files[entry.name], fold_case)
+    alias_name = alias.name if alias is not None else None
+    old_default = checked_stat(target / "index.html") if fold_case and "index.html" not in existing_names else None
     conflicts = []
-    for item in sorted(target.iterdir()):
+    for item in items:
         if item.name == entry.name:
             continue
-        recognized = is_entry(item.name)
-        possible_index_alias = entry.name == "index.html" and item.name.casefold() == entry.name
-        if not recognized and not possible_index_alias:
+        renames_entry = item.name == alias_name
+        recognized = item.name == "index.html" or NAMED_ENTRY.fullmatch(item.name) is not None
+        possible_default_alias = old_default is not None and item.name.casefold() == "index.html"
+        if not recognized and not possible_default_alias and not renames_entry:
             continue
         info = checked_stat(item)
         if info is None:
             continue
-        if not recognized and (current_entry is None or not os.path.samestat(info, current_entry)):
+        if (not recognized and not renames_entry
+                and (old_default is None or not os.path.samestat(info, old_default))):
             continue
         if not stat.S_ISREG(info.st_mode):
             raise ValueError(f"旧入口不是常规文件：{item}")
+        for name, destination in root_files.items():
+            if name == entry.name and renames_entry:
+                continue
+            if (name == item.name or (name not in existing_names and destination is not None
+                                      and os.path.samestat(info, destination))):
+                raise ValueError(f"旧入口清理与本次同步文件冲突：{item.name} → {name}")
         conflicts.append(Path(item.name))
-    return conflicts
+    return alias, conflicts
 
 
 def lock_keys(target: Path, ancestors: list[Path]):
@@ -218,10 +260,7 @@ def lock_keys(target: Path, ancestors: list[Path]):
     # tail under lock cannot change the keys another sync can contend on.
     for ancestor in reversed(ancestors):
         relative = target.relative_to(ancestor).parts
-        fold_case = os.name == "nt"
-        if relative and sys.platform == "darwin":
-            # Darwin's _PC_CASE_SENSITIVE, which Python omits from pathconf_names.
-            fold_case = os.pathconf(ancestor, 11) == 0
+        fold_case = bool(relative) and case_insensitive(ancestor)
         segments = [
             unicodedata.normalize("NFC", os.path.normcase(part).casefold() if fold_case else part)
             for part in relative
@@ -299,7 +338,7 @@ def save_original(dest: Path, saved: Path) -> None:
         shutil.copystat(dest, saved)
 
 
-def install_existing(staged, backup, target, dirs, files, entry, conflicts):
+def install_existing(staged, backup, target, dirs, files, entry, alias, conflicts):
     """Commit the entry after its assets. Restore replaced files on ordinary I/O errors."""
     created_dirs, changed = [], []
     removed = set()
@@ -331,20 +370,15 @@ def install_existing(staged, backup, target, dirs, files, entry, conflicts):
                 (staged / relative).replace(target / relative)
 
         # Free a case/Unicode alias before installing the entry under its new name.
-        entry_path = target / entry
-        previous_entry = checked_stat(entry_path)
-        for relative in conflicts:
-            old = checked_stat(target / relative)
-            if (relative.name != entry.name and old is not None and previous_entry is not None
-                    and os.path.samestat(old, previous_entry)):
-                remove_conflict(relative)
+        if alias is not None:
+            remove_conflict(alias)
 
         remember(entry, "files")
-        (staged / entry).replace(entry_path)
-        installed = entry_path.lstat()
+        (staged / entry).replace(target / entry)
+        installed = {path_identity(target / relative) for relative in files if len(relative.parts) == 1}
         for relative in conflicts:
             old = checked_stat(target / relative)
-            if old is not None and not os.path.samestat(old, installed):
+            if old is not None and (old.st_dev, old.st_ino) not in installed:
                 remove_conflict(relative)
     except BaseException:
         try:
@@ -404,11 +438,11 @@ def sync(source: Path, target: Path):
                 shutil.copy2(source / relative, staged_file, follow_symlinks=False)
                 file_mode(staged_file)
             directory_chain(target)
-            conflicts = check_target(target, dirs, files, entry)
+            alias, conflicts = check_target(target, dirs, files, entry)
             if file_mode(target) is None:
                 staged.rename(target)
             else:
-                conflicts = install_existing(staged, temp / "previous", target, dirs, files, entry, conflicts)
+                conflicts = install_existing(staged, temp / "previous", target, dirs, files, entry, alias, conflicts)
             committed = True
         except RecoveryError:
             keep_recovery = True
