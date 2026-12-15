@@ -80,7 +80,7 @@ async function checkReferences(directory,names,{strict=false,entry,modelRefs=[],
         else if (Array.isArray(value)) value.forEach(item=>walk(item,key));
         else if (value && typeof value==='object') for (const [k,v] of Object.entries(value)) walk(v,k);
       }
-      walk(name==='delivery.json' && data ? {...data,files:undefined} : data);
+      walk(name==='delivery.json' && data ? {...data,files:undefined,productName:undefined} : data);
     }
   }
   if (known.has('films.js')) {
@@ -117,10 +117,15 @@ async function checkReferences(directory,names,{strict=false,entry,modelRefs=[],
   }
   if (strict) {
     if (!manifest) issues.push({file:'delivery.json',code:'evidence-manifest-required'});
-    const prefix=entry.match(/^(.+)-三维(?:对比)?图解\.html$/iu)?.[1];
+    let prefix=entry.match(/^(.+)-三维(?:对比)?图解\.html$/iu)?.[1];
+    if (entry==='index.html' && manifest?.entry===entry && manifest.schema===1) {
+      const stem=manifest.productName;
+      if (typeof stem==='string' && stem.length && !/[<>:"/\\|?*\x00-\x1f]|^[ .-]|[ .-]$/u.test(stem))
+        prefix=stem;
+    }
     if (!prefix) issues.push({file:entry,code:'product-name-required'});
     else for (const name of names.filter(name=>!name.includes('/') && /\.(?:html|mp4|png|json)$/iu.test(name) && name!=='delivery.json')) {
-      if (!name.startsWith(prefix+'-')) issues.push({file:name,code:'product-prefix-required'});
+      if (name!==entry && !name.startsWith(prefix+'-')) issues.push({file:name,code:'product-prefix-required'});
     }
   }
   for (const name of names.filter(name=>/(?:^|\/)audit-[^/]+\.png$/iu.test(name))) {

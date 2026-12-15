@@ -1,5 +1,6 @@
 """Materialize an offline study in a new directory. Requires Python 3.9+."""
 import argparse
+import json
 import re
 import shutil
 import sys
@@ -26,9 +27,9 @@ def product_stem(label: str) -> str:
     return label
 
 
-def name_pages(directory: Path, stem: str, paired: bool) -> str:
+def name_pages(directory: Path, stem: str, paired: bool, keep_index: bool = False) -> str:
     role = "三维对比图解" if paired else "三维图解"
-    entry = f"{stem}-{role}.html"
+    entry = "index.html" if keep_index else f"{stem}-{role}.html"
     main = directory / "index.html"
     evidence = directory / "evidence.html"
     if evidence.exists():
@@ -40,11 +41,12 @@ def name_pages(directory: Path, stem: str, paired: bool) -> str:
                 raise ValueError(f"模板中的页面链接需要核对：{page.name} → {old}")
             page.write_text(html.replace(link, f'href="{quote(new)}"'), encoding="utf-8")
         evidence.rename(directory / evidence_name)
-    main.rename(directory / entry)
+    if not keep_index:
+        main.rename(directory / entry)
     return entry
 
 
-def create(target: Path, example: str, product: Optional[str] = None) -> None:
+def create(target: Path, example: str, product: Optional[str] = None, keep_index: bool = False) -> None:
     target = target.resolve()
     if target.exists():
         raise FileExistsError(f"Choose a new output directory: {target}")
@@ -86,7 +88,12 @@ def create(target: Path, example: str, product: Optional[str] = None) -> None:
                     shutil.copy2(item, dest)
         # Only a completed full-length export may add an entry to this project index.
         (assembled / "films.js").write_text("window.productFilms = Object.create(null);\n", encoding="utf-8")
-        entry = name_pages(assembled, stem, paired)
+        entry = name_pages(assembled, stem, paired, keep_index)
+        if keep_index:
+            draft = {"schema": 1, "entry": entry, "productName": stem, "evidence": []}
+            with (assembled / "delivery.json").open("x", encoding="utf-8") as record:
+                json.dump(draft, record, ensure_ascii=False, indent=2)
+                record.write("\n")
         if target.exists():
             raise FileExistsError(f"Output appeared during setup: {target}")
         assembled.rename(target)
@@ -97,8 +104,9 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--product", help="用于交付文件名的产品名称和已确认型号，默认取输出目录名")
     parser.add_argument("--example", choices=EXAMPLES, default="starter")
+    parser.add_argument("--keep-index", action="store_true", help="保留 index.html 为主入口")
     args = parser.parse_args()
     try:
-        create(args.output, args.example, args.product)
+        create(args.output, args.example, args.product, args.keep_index)
     except (OSError, ValueError) as error:
         sys.exit(str(error))
