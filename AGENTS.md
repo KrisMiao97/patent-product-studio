@@ -22,19 +22,21 @@
 1. **单源维护**：调整证据精度、粗模判据或导片规则直接修改 `patent-product-studio/references/` 下对应文档，不在多处重复粘贴。
 2. **证据可溯与禁猜隐藏结构**：部件卡片与镜头必须关联到真实图号、段落或手册页码；禁止按下载顺序重命名图号或凭外观照片臆测内部配合。
 3. **环境干净与依赖边界**：优先复用本机已有 Node.js、Playwright、Chromium 与 FFmpeg，未经人工确认禁止自动下载浏览器驱动；冒烟生成的示例工程写至临时目录。
-4. **并行工作树隔离与人工确认合入**：多任务改造走独立 Git Worktree，执行 Agent 不自行 `git commit` / `git push`；合入主干或生成 `downloads/` 新发版包前须经人工确认。
+4. **并行工作树隔离与人工确认合入**：多任务改造走独立 Git Worktree，执行 Agent 仅在派单明确授权时在专属分支创建本地候选 commit，禁止自行 `git push`；合入主干或生成 `downloads/` 新发版包前须经人工确认。
 
 ## 高频入口命令速查
 
-- Python 单测：`python3 -B -m unittest discover -s patent-product-studio/tests -p "test_*.py"`
+- Python 全量单测：`python3 -B -m unittest discover -s patent-product-studio/tests -p "test_*.py" -v`
+- Node 全部测试入口：`node --test patent-product-studio/tests/assembly-delivery.test.cjs patent-product-studio/tests/blind-review.test.cjs patent-product-studio/tests/film-regression.test.cjs patent-product-studio/tests/verify_delivery.test.cjs`
+- 启用 Node 慢测时设 `STUDIO_SLOW_TESTS=1`。可用 `PLAYWRIGHT_MODULE` 指定已安装的模块，用 `CHROMIUM` 指定已安装的浏览器。Python 的浏览器测试在设置 `CHROMIUM` 或 `PLAYWRIGHT_MODULE` 后运行。
 - 生成新产品脚手架（输出至临时或工作目录）：`python3 patent-product-studio/scripts/new_project.py "<目录>" --product "<产品名>"`
 - 静态交付核验（无浏览器环境）：`node patent-product-studio/scripts/verify_delivery.cjs "<主页面.html>" "<输出目录>" --strict --web-only --static-only`
 - 完整网页交付核验：`node patent-product-studio/scripts/verify_delivery.cjs "<主页面.html>" "<输出目录>" --strict --web-only`。两种核验均使用尚不存在的独立输出目录，完整网页核验须查阅报告中的 `layers.web.status` 并确认其为 `passed`。
 
 ## 开发约定（oil-dev）
 
-- 快测：`python3 -B -m unittest discover -s patent-product-studio/tests -p "{target}"`
-- 重测：`node patent-product-studio/scripts/verify_delivery.cjs "<主页面.html>" "<输出目录>" --strict --web-only`
-- 门禁：`python3 -B -m unittest discover -s patent-product-studio/tests -p "test_*.py"`
+- 快测：运行上方 Python 全量单测与 Node 测试。Node 默认给出浏览器或 FFmpeg 慢测的跳过原因。
+- 重测：配置 `CHROMIUM` / `PLAYWRIGHT_MODULE` 和完整版 FFmpeg，设 `STUDIO_SLOW_TESTS=1` 后重跑上方两条测试命令，核对跳过数为零。
+- 门禁：跑完快测与重测，执行 `skill_gate.py check --skill patent-product-studio --checks links,budgets,privacy,parity,workbuddy,lint_type --run-packagers`。
 - 高风险：`patent-product-studio/SKILL.md`、`patent-product-studio/scripts/verify_delivery.cjs`、`patent-product-studio/scripts/package_workbuddy.py`、`patent-product-studio/templates/shared/**`
 - 禁改：`downloads/`

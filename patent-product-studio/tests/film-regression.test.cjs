@@ -1,0 +1,229 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const os=require('node:os');
+const path=require('node:path');
+const {execFileSync}=require('node:child_process');
+const {pathToFileURL,fileURLToPath}=require('node:url');
+const {launchBrowser}=require('../scripts/runtime-tools.cjs');
+const {parseRegistry,updateRegistry}=require('../scripts/film-index.cjs');
+
+const root=path.resolve(__dirname,'..');
+const python=process.env.STUDIO_PYTHON||'python3';
+const header='window.productFilms = Object.create(null);\n';
+const add=(key,file)=>'window.productFilms['+JSON.stringify(key)+'] = '+JSON.stringify(encodeURIComponent(file))+';\n';
+
+async function filmIndex(temp) {
+  const directory=path.join(temp,'clip');
+  await fs.mkdir(directory);
+  const registry=path.join(directory,'films.js');
+  for (const file of ['主片.mp4','备用.mp4','上一版.mp4']) await fs.writeFile(path.join(directory,file),'fixture');
+  await fs.writeFile(registry,header+add('single','主片.mp4')+add('single','上一版.mp4')+add('stale','deleted.mp4'));
+  await fs.unlink(path.join(directory,'上一版.mp4'));
+  await Promise.all([updateRegistry(directory,'accessories','备用.mp4'),updateRegistry(directory,'conditions','主片.mp4')]);
+  const read=async()=>Object.fromEntries(parseRegistry(await fs.readFile(registry,'utf8')));
+  assert.deepEqual(await read(),{accessories:encodeURIComponent('备用.mp4'),conditions:encodeURIComponent('主片.mp4'),single:encodeURIComponent('主片.mp4')});
+  const malformed=header+'unknown invocation\n';
+  await fs.writeFile(registry,malformed);
+  await assert.rejects(updateRegistry(directory,'conditions','主片.mp4'),/无法识别/);
+  assert.equal(await fs.readFile(registry,'utf8'),malformed);
+  await assert.rejects(updateRegistry(directory,'conditions','../主片.mp4'),/同目录/);
+}
+
+async function readDocument(name) {
+  return (await fs.readFile(path.join(root,name),'utf8')).replace(/\r\n/g,'\n');
+}
+
+async function dialogueContract() {
+  const rule=await readDocument('SKILL.md');
+  const cases=[
+    {prompt:'做网页和讲解动画',contract:/任意轮次提出视频、动画、讲解片或 MP4.*直接执行/s},
+    {prompt:'不要视频，只要网页',contract:/明确只要网页或明确拒绝视频时，锁定网页交付/},
+    {prompt:'做一个三维图解（交付形式未定）',contract:/只有用户完全未提出视频且未限定只要网页时.*已经问过就不得重新询问/s}
+  ];
+  for (const item of cases) assert.match(rule,item.contract,item.prompt);
+  assert.doesNotMatch(rule,/即使开场提到了动画|简短确认后执行/);
+  const mcp=await readDocument('references/recommendations.md');
+  assert.match(mcp,/最后一条聊天回复末尾/);
+  assert.match(mcp,/\n---\n\n### 下一步\n[\s\S]*\n> \*\*/);
+  assert.match(mcp,/同一对话的主动提示合计最多一次/);
+  assert.match(mcp,/任何交付文件均不得写入主动提示/);
+  assert.match(mcp,/去掉积分入口，保留教程/);
+}
+
+async function browserChecks(temp) {
+  const {browser,detail}=await launchBrowser();
+  assert.ok(browser,detail);
+  try {
+    const projects={};
+    const entries={};
+    for (const example of ['starter','aeropress','compare','aeropress-compare']) {
+      const directory=path.join(temp,example);
+      const product='测试 (A+B) #1 50%';
+      execFileSync(python,[path.join(root,'scripts/new_project.py'),directory,'--example',example,'--product',product],
+        {timeout:15000,env:{...process.env,PYTHONUTF8:'1'}});
+      projects[example]=directory;
+      const role=example.includes('compare')?'三维对比图解':'三维图解';
+      entries[example]=pathToFileURL(path.join(directory,product+'-'+role+'.html')).href;
+    }
+    const page=await browser.newPage({offline:true});
+    const errors=[];
+    page.on('pageerror',err=>errors.push(err.message));
+    for (const width of [1440,375]) {
+      await page.setViewportSize({width,height:900});
+      for (const [example,entry] of Object.entries(entries)) {
+        await page.goto(entry);
+        await page.waitForFunction(()=>window.productStudio?.inspect);
+        if (example.includes('compare')) {
+          await page.locator('[data-layout="left"]').click();
+          assert.equal(await page.locator('#pair').getAttribute('data-layout'),'left');
+        } else {
+          await page.locator('[data-mode="explode"]').click();
+          assert.equal(await page.locator('[data-mode="explode"]').getAttribute('aria-pressed'),'true');
+          if (example==='starter') {
+            const evidence=await page.locator('#evidenceLink').evaluate(link=>link.href);
+            await page.goto(evidence);
+            assert.equal(await page.locator('#error').innerText(),'');
+            await page.getByRole('link',{name:'返回三维图解'}).click();
+            assert.equal(fileURLToPath(page.url()),fileURLToPath(entry));
+          }
+        }
+      }
+    }
+    const verifier=path.join(root,'scripts/verify_delivery.cjs');
+    const starter=fileURLToPath(entries.starter), stats=path.join(temp,'verified');
+    const verification=execFileSync(process.execPath,[verifier,starter,stats,'--web-only'],{encoding:'utf8',timeout:45000});
+    const report=JSON.parse(await fs.readFile(path.join(stats,'delivery-stats.json'),'utf8'));
+    assert.deepEqual(JSON.parse(verification),report);
+    assert.equal(report.layers.web.status,'passed',JSON.stringify(report.layers.web));
+    const legacy=path.join(projects.starter,'index.html');
+    await fs.copyFile(starter,legacy);
+    assert.throws(()=>execFileSync(process.execPath,[verifier,starter,path.join(temp,'duplicate-entry'),'--web-only'],{stdio:'pipe',timeout:15000}),/同时包含/);
+    await fs.unlink(legacy);
+    await page.goto(entries.compare+'?film=1');
+    await page.waitForFunction(()=>window.productStudio?.renderAt);
+    const paired=await page.evaluate(async()=>{
+      const output=[];
+      for (const t of [1.96,2.04,4,7.04]) {
+        await window.productStudio.renderAt(t);
+        const panel=document.querySelector('[data-side="right"]');
+        output.push([panel.querySelector('.model').clientHeight,Number(panel.querySelector('.filmEvidence').style.opacity)]);
+      }
+      return output;
+    });
+    assert.equal(new Set(paired.map(([height])=>height)).size,1);
+    assert.ok(paired[1][1]>0 && paired[1][1]<1);
+    assert.equal(paired[2][1],1);
+    assert.equal(paired[3][1],0);
+    const productFile=path.join(projects.starter,'product.js');
+    const stock=await fs.readFile(productFile,'utf8');
+    const sample=stock+'\n'+[
+      "PRODUCT.chapters[0].yaw = [3,3.11];",
+      "PRODUCT.chapters[1].yaw = [-3.11,-2.94];",
+      "PRODUCT.chapters[1].figure = {src:'figures/plate.png',caption:'固定的测试附图'};",
+      "PRODUCT.chapters[1].pitch = [.30,.48];",
+      "PRODUCT.chapters[1].zoom = [1.15,1.34];"
+    ].join('\n');
+    await fs.mkdir(path.join(projects.starter,'figures'));
+    await fs.copyFile(path.join(projects.aeropress,'figures','air.png'),path.join(projects.starter,'figures','plate.png'));
+    await fs.writeFile(productFile,sample);
+    const url=entries.starter+'?film=1';
+    await page.goto(url);
+    const result=await page.evaluate(async()=>{
+      const api=window.productStudio;
+      const a=await api.renderAt(2.999), b=await api.renderAt(3.001), c=await api.renderAt(3.2);
+      await api.renderAt(9.4);
+      const rewind=await api.renderAt(3.2);
+      const plate=document.getElementById('filmPlate');
+      return {a,b,c,rewind,opacity:Number(plate.style.opacity),
+        section:document.getElementById('studioSection').getAttribute('aria-pressed')};
+    });
+    assert.deepEqual(result.c,result.rewind);
+    assert.equal(result.a.section,false);
+    assert.equal(result.b.section,true);
+    assert.equal(result.section,'true');
+    assert.ok(result.b.sceneFade>.99);
+    const delta=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a));
+    assert.ok(Math.abs(delta(result.a.yaw,result.b.yaw))<.002);
+    assert.ok(delta(result.a.yaw,result.c.yaw)>0 && delta(result.a.yaw,result.c.yaw)<.07);
+    assert.ok(result.c.pitch>result.a.pitch && result.c.zoom>result.a.zoom);
+    assert.ok(result.opacity>0 && result.opacity<1);
+    await fs.writeFile(productFile,sample+'\nPRODUCT.chapters[2].from=.2; delete PRODUCT.chapters[2].rewind;');
+    await page.goto(url);
+    assert.match(await page.locator('#fallback').innerText(),/进度倒退/);
+    await fs.writeFile(productFile,stock+'\nPRODUCT.chapters[1]={...PRODUCT.chapters[1]}; delete PRODUCT.chapters[1].fact;');
+    await page.goto(url);
+    assert.match(await page.locator('#fallback').innerText(),/fact/);
+    await fs.writeFile(productFile,stock+'\nPRODUCT.chapters[2].section=false;');
+    await page.goto(url);
+    const sectionCut=await page.evaluate(async()=>{
+      const state=await productStudio.renderAt(6);
+      return {section:state.section,fade:state.sceneFade,kicker:document.querySelector('#filmKicker').textContent};
+    });
+    assert.deepEqual(sectionCut,{section:false,fade:0,kicker:'关闭剖视'});
+    await fs.writeFile(productFile,stock);
+    await page.goto(url);
+    const geometry=await page.evaluate(()=>{
+      const T=THREE, root=new T.Group();
+      const box=(id,x,y,size)=>{
+        const mesh=new T.Mesh(new T.BoxGeometry(size,size,size),new T.MeshBasicMaterial());
+        mesh.userData.part=id;mesh.position.set(x,y,0);root.add(mesh);return mesh;
+      };
+      box('frame',0,0,20);box('plug',11,0,4);
+      const contact={parts:['frame','plug'],modes:['whole','work'],maxDepth:1.01};
+      const run=(mode,allowedContacts,progress=0)=>StudioAudit.inspectGeometry(T,root,{mode,progress,allowedContacts});
+      const fitted=run('whole',[contact]);
+      const moving=run('explode',[contact],.5);
+      const capped=run('whole',[{...contact,maxDepth:.4}]);
+      const blanket=run('whole',[['frame','plug']]);
+      const outlier=box('plug',0,-85,3);
+      outlier.name='displaced washer';
+      const detached=run('whole',[contact]);
+      const notAssembled=run('explode',[contact],.5);
+      return {fitted,moving,capped,blanket,detached,notAssembled,
+        fails:[blanket,detached].map(StudioAudit.hasErrors)};
+    });
+    assert.equal(geometry.fitted.intersections.length,0);
+    assert.equal(geometry.fitted.boundedExemptions,1);
+    assert.equal(geometry.moving.intersections.length,1);
+    assert.equal(geometry.capped.intersections.length,1);
+    assert.equal(geometry.blanket.geometryIssues.find(issue=>issue.type==='contactCoverage').ratio,1);
+    assert.equal(geometry.detached.geometryIssues.find(issue=>issue.type==='detachedMesh').mesh,'displaced washer');
+    assert.ok(!geometry.notAssembled.geometryIssues.some(issue=>issue.type==='detachedMesh'));
+    assert.deepEqual(geometry.fails,[true,true]);
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close(); }
+}
+
+async function tempDirectory(t) {
+  const temp=await fs.mkdtemp(path.join(os.tmpdir(),'studio-regression-'));
+  t.after(()=>fs.rm(temp,{recursive:true,force:true}));
+  return temp;
+}
+
+test('影片登记并发更新、清理失效项并保留不可解析的原件',async t=>{
+  await filmIndex(await tempDirectory(t));
+});
+
+test('对话范围锁定和仅在聊天里出现的提示契约',dialogueContract);
+
+test('单品与双栏保留离线渲染及影片入口的静态骨架',async ()=>{
+  const load=file=>fs.readFile(path.join(root,'templates',file),'utf8');
+  const [single,paired,viewer,comparison]=await Promise.all([
+    load('starter/index.html'),load('comparison-ui/index.html'),load('starter/viewer.js'),
+    load('comparison-ui/compare.js')
+  ]);
+  for (const page of [single,paired]) {
+    assert.match(page,/<script src="films\.js"><\/script>/);
+    assert.match(page,/<script (?:defer )?src="lib\/three\.min\.js"><\/script>/);
+  }
+  assert.match(single,/data-single-film/);
+  assert.match(paired,/id="filmLink"/);
+  assert.match(viewer,/renderAt/);
+  assert.match(comparison,/renderAt/);
+});
+
+test('真实浏览器验证四种模板的交互、影片分镜渲染、几何和验收',async t=>{
+  if (process.env.STUDIO_SLOW_TESTS!=='1') return t.skip('需要 STUDIO_SLOW_TESTS=1 和真实浏览器');
+  await browserChecks(await tempDirectory(t));
+});

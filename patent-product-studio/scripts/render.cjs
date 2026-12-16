@@ -1,4 +1,4 @@
-const {launchBrowser,ffmpegAvailable}=require('./runtime-tools.cjs');
+const {launchBrowser,resolveFfmpeg}=require('./runtime-tools.cjs');
 /* Render a trusted local studio page using its own deterministic model timeline. */
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -31,8 +31,8 @@ function parse(args) {
   return {...opts, page:path.resolve(page),out:path.resolve(output)};
 }
 
-function ffmpeg(args,input=false) {
-  const child=spawn(process.env.FFMPEG || 'ffmpeg',args,{stdio:[input?'pipe':'ignore','ignore','pipe'],windowsHide:true});
+function ffmpeg(executable,args,input=false) {
+  const child=spawn(executable,args,{stdio:[input?'pipe':'ignore','ignore','pipe'],windowsHide:true});
   let log='';
   child.stderr.on('data',s=>log=(log+s).slice(-3500));
   if(input) child.stdin.on('error',()=>{});
@@ -51,7 +51,15 @@ async function confirmExit(proc) {
 async function main(o) {
   await fs.access(o.page);
   await requireNewOutput(o.out);
-  if (!ffmpegAvailable(true)) throw Error('未找到可用且支持 libx264 的 FFmpeg，可设置 FFMPEG');
+  const ff=resolveFfmpeg(true);
+  if (!ff.ok) {
+    const fallback='可先交付支持页面内播放的离线交互网页，用系统录屏留样，或用 snapshot.cjs 导出关键帧 PNG。';
+    if (ff.reason==='missing-libx264')
+      throw Error('FFmpeg（'+ff.executable+'）不支持 libx264 编码，常见于精简版或 Playwright 内置版。请安装完整版，或用 FFMPEG 指定完整版路径。'+fallback);
+    if (ff.reason==='missing-ffmpeg')
+      throw Error('未找到可用的 FFmpeg（'+ff.executable+'）。可安装完整版（macOS：brew install ffmpeg；Windows：winget install Gyan.FFmpeg），或设置 FFMPEG 路径。'+fallback);
+    throw Error('检测 FFmpeg（'+ff.executable+'）失败：'+ff.detail+'。可通过 FFMPEG 指定可用的完整版路径。');
+  }
   const {browser,detail}=await launchBrowser(['--enable-unsafe-swiftshader','--disable-background-timer-throttling']);
   if (!browser) throw Error(detail);
   const tmp=path.join(path.dirname(o.out),'.studio-'+randomUUID()+'.mp4');
@@ -72,7 +80,7 @@ async function main(o) {
     const frames=Math.ceil((end-o.start)*o.fps-1e-9);
     if(frames<1) throw Error('Interval has no frames');
     const cdp=await page.context().newCDPSession(page);
-    enc=ffmpeg(['-hide_banner','-loglevel','error','-n','-f','image2pipe','-framerate',String(o.fps),'-vcodec','mjpeg','-i','pipe:0',
+    enc=ffmpeg(ff.executable,['-hide_banner','-loglevel','error','-n','-f','image2pipe','-framerate',String(o.fps),'-vcodec','mjpeg','-i','pipe:0',
       '-an','-vf','scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p','-c:v','libx264','-crf','17','-preset','fast',
       '-color_range','tv','-colorspace','bt709','-color_trc','bt709','-color_primaries','bt709','-movflags','+faststart',tmp],true);
     for(let i=0;i<frames;i++){
@@ -82,7 +90,7 @@ async function main(o) {
       await new Promise((ok,fail)=>enc.child.stdin.write(Buffer.from(data,'base64'),err=>err?fail(err):ok()));
     }
     enc.child.stdin.end();await confirmExit(enc);
-    await confirmExit(ffmpeg(['-v','error','-xerror','-i',tmp,'-map','0:v:0','-f','null','-']));
+    await confirmExit(ffmpeg(ff.executable,['-v','error','-xerror','-i',tmp,'-map','0:v:0','-f','null','-']));
     await publishFile(tmp,o.out);
     if (o.start === 0 && end === duration &&
         await fs.realpath(path.dirname(o.out)) === await fs.realpath(path.dirname(o.page))) {

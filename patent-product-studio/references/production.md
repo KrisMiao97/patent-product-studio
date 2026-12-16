@@ -84,7 +84,7 @@ readings:[{number:'US12721362B2',source:'inlet',date:'2026-11-20',depth:'定向�
 - 导出器适配 Node.js 18+、Playwright 的 Chromium 浏览器和提供 libx264 的 FFmpeg。若已安装，可从项目工作目录启动，或用 `PLAYWRIGHT_MODULE` 指向该模块的绝对路径、`CHROMIUM` 指向 Chrome/Chromium 可执行文件、`FFMPEG` 指向 ffmpeg 可执行文件。Playwright 自带的 Chromium 已安装时可省略 CHROMIUM。
 - 输出目录应已存在并支持同卷硬链接。目标采用新文件名，编码和整片解码通过后才提交成品；已有文件会保留。网页和教学资料可在缺少视频工具时单独使用。
 
-交付范围沿用用户的选择。入口工具统一检查 `PLAYWRIGHT_MODULE`、`CHROMIUM`、`FFMPEG`，再复用项目或全局的 Playwright / playwright-core、已有 Playwright 浏览器或本机 Chromium / Chrome / Edge。确认实际能启动浏览器并打开 WebGL 页面，导片另查 FFmpeg 的 libx264 编码能力。未经用户同意，禁止自动下载 Chromium。
+交付范围沿用用户的选择。复用已有 Playwright 和 Chromium / Chrome / Edge，实际启动并检查 WebGL。FFmpeg 自动从 PATH、常见安装位置依次核验编解码能力。显式设置 `FFMPEG` 时只核验指定项。未经用户同意，禁止自动下载 Chromium。
 
 | 可用环境 | 可运行的检查 | 交付口径 |
 | --- | --- | --- |
@@ -94,7 +94,7 @@ readings:[{number:'US12721362B2',source:'inlet',date:'2026-11-20',depth:'定向�
 
 使用现成浏览器时可在工具工作目录安装 `npm install --no-save playwright-core`，设置 `PLAYWRIGHT_MODULE` 为该模块目录并以 `CHROMIUM` 指向现有 Chrome 或 Edge 的可执行文件。这一步无需下载浏览器。设置 `FFMPEG` 为已有可执行文件路径。浏览器能够启动后若项目报错，保留网页层失败及错误原文。
 
-若约定含 MP4，先核对 `FFMPEG`、PATH 及已知工具路径中的可执行文件，用 `ffmpeg -hide_banner -encoders` 确认有 `libx264`。仅有 `ffmpeg.dll` 无法启动导出。确认缺少可用编码器后，跳过 `render.cjs`，停止全盘搜索或重复试导。沿用含影片的交付范围运行网页与严格验收，按部分交付同步网页；在交付说明和指定 Markdown 中写清缺少的依赖、卡住的步骤与 MP4 状态。若另有验收失败，一并记录。
+约定含 MP4 但缺完整版 FFmpeg 时，跳过导片，沿用原范围验收并按「部分交付」同步离线交互网页，可在页面内播放、暂停、切换观察点。浏览器可用时，用 `snapshot.cjs` 补附章节 PNG（单品用 `mode`/`progress`，双栏用 `time`，批量用 `--spec` 与 `--out-dir`）。交付说明写明缺片原因及安装命令（macOS `brew install ffmpeg`，Windows `winget install Gyan.FFmpeg`）。系统录屏可留样，不抵正式成片。无浏览器时用 `--static-only`，不承诺本机播放、录屏或 PNG。仅当用户主动改选「只做网页」才改锁，另取无 MP4、无影片登记目录，用 `--web-only --final` 验收后打包。另有验收失败一并记录。
 
 ## 导出及复核
 

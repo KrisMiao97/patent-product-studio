@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {globalPaths} = require('node:module');
 const {spawnSync} = require('node:child_process');
+const {performance} = require('node:perf_hooks');
 
 function browserPaths() {
   const roots = [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA].filter(Boolean);
@@ -55,10 +56,77 @@ async function launchBrowser(args=['--enable-unsafe-swiftshader']) {
   return {reason:'browser-launch-failed',detail:failures.join('\n')};
 }
 
-function ffmpegAvailable(encode=false) {
-  const result=spawnSync(process.env.FFMPEG||'ffmpeg',['-hide_banner',encode?'-encoders':'-version'],
-    {encoding:'utf8',windowsHide:true,timeout:10000,maxBuffer:1024*1024});
-  return result.status===0 && (!encode || /\blibx264\s/m.test(result.stdout));
+function explicitFfmpeg() {
+  const raw=process.env.FFMPEG;
+  return typeof raw==='string' ? raw.trim() : '';
 }
 
-module.exports={launchBrowser,ffmpegAvailable};
+function windowsFfmpegPaths() {
+  const {LOCALAPPDATA,ProgramData,SystemDrive}=process.env;
+  const absoluteRoot=root=>/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(root??'');
+  const locations=[];
+  if (absoluteRoot(LOCALAPPDATA))
+    locations.push(path.win32.join(LOCALAPPDATA,'Microsoft','WinGet','Links','ffmpeg.exe'));
+  if (absoluteRoot(ProgramData))
+    locations.push(path.win32.join(ProgramData,'chocolatey','bin','ffmpeg.exe'));
+  if (/^[a-z]:[\\/]?$/i.test(SystemDrive??''))
+    locations.push(path.win32.join(SystemDrive.slice(0,2)+path.win32.sep,'ffmpeg','bin','ffmpeg.exe'));
+  return locations;
+}
+
+function ffmpegCandidates(explicit=explicitFfmpeg()) {
+  if (explicit) {
+    const isPath=explicit.includes('/') || explicit==='.' || explicit==='..' ||
+      (process.platform==='win32' && (explicit.includes('\\') || /^[a-z]:/i.test(explicit)));
+    return [isPath?path.resolve(explicit):explicit];
+  }
+  const locations={
+    darwin:['/opt/homebrew/bin/ffmpeg','/usr/local/bin/ffmpeg'],
+    linux:['/usr/bin/ffmpeg','/usr/local/bin/ffmpeg'],
+    win32:process.platform==='win32'?windowsFfmpegPaths():[]
+  };
+  const seen=new Set();
+  const installed=(locations[process.platform]??[]).filter(file=>{
+    const key=process.platform==='win32'?file.toLowerCase():file;
+    if (seen.has(key) || !path.isAbsolute(file)) return false;
+    seen.add(key);
+    try { return fs.statSync(file).isFile(); }
+    catch { return false; }
+  });
+  return ['ffmpeg',...installed];
+}
+
+function resolveFfmpeg(encode=false) {
+  const selected=explicitFfmpeg();
+  const explicit=Boolean(selected);
+  const deadline=performance.now()+20000;
+  let unavailable, missingCodec, probeFailure;
+  for (const executable of ffmpegCandidates(selected)) {
+    const timeout=Math.min(10000,Math.floor(deadline-performance.now()));
+    if (timeout<=0) break;
+    const result=spawnSync(executable,['-hide_banner',encode?'-encoders':'-decoders'],
+      {encoding:'utf8',windowsHide:true,shell:false,timeout,maxBuffer:2*1024*1024,killSignal:'SIGKILL'});
+    const failure={ok:false,executable,explicit};
+    if (result.error?.code==='ENOENT') {
+      unavailable??={...failure,reason:'missing-ffmpeg',detail:result.error.message};
+    } else if (result.error || result.status!==0) {
+      probeFailure??={...failure,reason:'probe-failed',detail:result.error?.message ||
+        (result.signal?'终止信号 '+result.signal:'退出码 '+result.status)+
+        (result.stderr?.trim()?'：'+result.stderr.trim().slice(-1000):'')};
+    } else {
+      const listing=result.stdout+'\n'+result.stderr;
+      const codecPattern=encode ? /\blibx264\s/m : /\bh264\s/m;
+      if (codecPattern.test(listing)) return {ok:true,executable,explicit};
+      const codec=encode?'libx264':'h264';
+      missingCodec??={...failure,reason:encode?'missing-libx264':'missing-h264-decoder',
+        detail:'未列出 '+codec+(encode?' 编码器':' 解码器')};
+    }
+  }
+  return missingCodec??probeFailure??unavailable;
+}
+
+function ffmpegAvailable(encode=false) {
+  return resolveFfmpeg(encode).ok;
+}
+
+module.exports={launchBrowser,ffmpegAvailable,resolveFfmpeg,ffmpegCandidates};

@@ -8,7 +8,7 @@ const {pathToFileURL,fileURLToPath} = require('node:url');
 const {checkReferences}=require('./delivery-refs.cjs');
 const {checkShots}=require('./shot-checks.cjs');
 const {parseRegistry,filmName} = require('./film-index.cjs');
-const {launchBrowser,ffmpegAvailable}=require('./runtime-tools.cjs');
+const {launchBrowser,resolveFfmpeg}=require('./runtime-tools.cjs');
 const {assemblySpecs,checkAssembly,artifactHash,deliveryDecision,validVisualReview,validSourceReview,
   checkVisualFiles,auditKeyframes}=require('./assembly-delivery.cjs');
 const {readDeclaration,validateEvidence,evidenceImages}=require('./delivery-data.cjs');
@@ -29,16 +29,16 @@ async function files(directory) {
   return names.sort();
 }
 
-function ffmpeg(args) {
-  const result=spawnSync(process.env.FFMPEG||'ffmpeg',['-nostdin','-hide_banner',...args],
+function ffmpeg(executable,args) {
+  const result=spawnSync(executable,['-nostdin','-hide_banner',...args],
     {encoding:'utf8',maxBuffer:8*1024*1024,windowsHide:true,timeout:120000});
   if (result.error) throw Error('无法运行 FFmpeg，可设置 FFMPEG：'+result.error.message);
   if (result.status!==0) throw Error(result.stderr.trim()||'FFmpeg 解码失败');
   return result.stderr;
 }
 
-function extractFrames(file, chapters, duration, dir) {
-  const metadata=ffmpeg(['-v','info','-xerror','-nostats','-progress','pipe:2',
+function extractFrames(executable,file,chapters,duration) {
+  const metadata=ffmpeg(executable,['-v','info','-xerror','-nostats','-progress','pipe:2',
     '-i',file,'-map','0:v:0','-f','null','-']);
   const stream=metadata.split(/\r?\n/).find(line=>/Stream .*Video:/.test(line));
   const measured=metadata.match(/Duration: (\d+):(\d+):([\d.]+)/);
@@ -68,15 +68,17 @@ function extractFrames(file, chapters, duration, dir) {
   return {fps,width,height,frameCount,duration:actualDuration,cuts};
 }
 
-function extractEvidence(file,clip,dir,checks) {
+async function extractEvidence(executable,file,clip,dir,checks) {
   const {fps,cuts}=clip;
   const selected=checks.shots.flatMap(shot=>[shot.worst.frame,...shot.checkpoints.map(item=>item.frame)]);
   const wanted=[...new Set([...cuts.flatMap(cut=>cut.frames),...selected])].sort((a,b)=>a-b);
   if (wanted.length) {
     const select=wanted.map(frame=>'eq(n\\,'+frame+')').join('+');
-    ffmpeg(['-v','error','-xerror','-i',file,'-map','0:v:0','-vf',
+    ffmpeg(executable,['-v','error','-xerror','-i',file,'-map','0:v:0','-vf',
       'select='+select+',scale=560:-2','-fps_mode','passthrough','-start_number','0',
       path.join(dir,'frame-%04d.png')]);
+    const images=(await fs.readdir(dir)).filter(name=>/^frame-\d{4,}\.png$/.test(name));
+    if (images.length!==wanted.length) throw Error('FFmpeg 抽帧数量不符，应有 '+wanted.length+' 张，实际 '+images.length+' 张');
   }
   return {cuts,wanted,selected};
 }
@@ -520,19 +522,23 @@ async function verify(entryPage, output, options) {
     }
     const filmIssues=[];
     const omitted=!webOnly && entries.length===0 && mp4Files.length===0;
+    const ff=mp4Files.length?resolveFfmpeg(false):null;
     if (omitted) layers.film=unverified('missing-deliverable','约定含 MP4，影片未生成，属于部分交付');
     else if (!mp4Files.length && !entries.length) layers.film={status:'not-applicable'};
-    else if (!ffmpegAvailable()) layers.film=unverified('ffmpeg-unavailable','影片已保留，本次未解码');
+    else if (ff && !ff.ok && !(ff.explicit && ff.reason==='missing-h264-decoder'))
+      layers.film=unverified('ffmpeg-unavailable','影片已保留，本次未解码');
     else {
       const assets=[...entries,...mp4Files.filter(name=>!registered.has(name)).map(name=>[null,encodeURIComponent(name)])];
       for (const [key,value] of assets) {
         const name=filmName(value);
         try {
+          if (!mp4Files.includes(name)) throw Error('影片登记缺少对应文件：'+name);
+          if (!ff.ok) throw Error('FFmpeg（'+ff.executable+'）不支持 H.264 解码：'+ff.detail);
           const comparison=runtime?.project.comparison?.find(item=>item.id===key);
           const chapters=comparison?.chapters??runtime?.project.chapters??product?.chapters??[];
           const duration=runtime?.project.duration??product?.duration;
           if (runtime || chapters.length) checkTimeline(chapters,duration);
-          const result=extractFrames(path.join(directory,name),chapters,duration);
+          const result=extractFrames(ff.executable,path.join(directory,name),chapters,duration);
           stats.clips.push({key,filename:name,fps:result.fps,duration:result.duration,frames:result.frameCount,
             chapterCount:chapters.length,width:result.width,height:result.height,cuts:result.cuts});
         } catch(error) { filmIssues.push({file:name,detail:error.message}); }
@@ -552,7 +558,14 @@ async function verify(entryPage, output, options) {
             Array.isArray(specs) ? (clip.key==='single'?specs:undefined) : specs?.[clip.key]) :
             {shots:[],transitions:[],issues:[]};
           shotIssues.push(...clip.checks.issues);
-          const frames=extractEvidence(path.join(directory,clip.filename),timing,clipDir,clip.checks);
+          let frames;
+          try {
+            frames=await extractEvidence(ff.executable,path.join(directory,clip.filename),timing,clipDir,clip.checks);
+          } catch (error) {
+            filmIssues.push({file:clip.filename,detail:error.message});
+            layers.film.status='failed';
+            throw error;
+          }
           const sheet=await renderContactSheet(browser,clipDir,{...timing,...frames});
           clip.contactSheet=sheet ? (clip.key??'unregistered')+'/'+sheet : null;
         } catch (error) { shotIssues.push(clip.filename+'：'+error.message); }

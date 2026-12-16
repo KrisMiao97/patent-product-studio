@@ -1,0 +1,111 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const test=require('node:test');
+const T=require('../templates/shared/lib/three.min.js');
+const {assemblySpecs,deliveryDecision,validVisualReview}=require('../scripts/assembly-delivery.cjs');
+
+const context={window:{}};
+vm.runInNewContext(fs.readFileSync(require.resolve('../templates/shared/assembly-checks.js'),'utf8'),context);
+const {measure}=context.window.StudioAssembly;
+const {pinOwnerIssue}=require('../templates/shared/audit.js');
+
+function rotary(root,name,profile) {
+  const geometry=new T.LatheGeometry(profile.map(([r,x])=>new T.Vector2(r,x)),64);
+  const mesh=new T.Mesh(geometry);
+  mesh.name=name;
+  mesh.rotation.z=-Math.PI/2;
+  root.add(mesh);
+  return mesh;
+}
+
+function sleeve(root,name,inner,outer,low,high) {
+  return rotary(root,name,[[inner,low],[outer,low],[outer,high],[inner,high],[inner,low]]);
+}
+
+const spec={id:'demo-contact',type:'end-face-contact',axis:'x',direction:1,
+  objects:['driver','seat'],mode:'work',from:0,to:1,tolerance:.02};
+
+test('实测端面接触，沿用声明和动作缩径后判失败',()=>{
+  const root=new T.Group();
+  const driver=sleeve(root,'driver',3,4,0,2);
+  const seat=sleeve(root,'seat',2,4.5,2,4);
+  const pose=(_,p)=>{
+    driver.position.x=p;
+    seat.position.x=p;
+  };
+  const good=measure(T,root,pose,spec);
+  assert.equal(good.sampleCount,101);
+  assert.equal(good.firstFailure,null);
+  seat.scale.set(.5,1,.5);
+  const bad=measure(T,root,pose,spec);
+  assert.equal(bad.firstFailure.projectedContact,false);
+  assert.ok(Math.abs(bad.firstFailure.gap)<1e-6);
+});
+
+test('接触端面可见重叠，但行程中出现轴向脱接时判失败',()=>{
+  const root=new T.Group();
+  sleeve(root,'driver',3,4,0,2);
+  const seat=sleeve(root,'seat',2,4.5,2,4);
+  const result=measure(T,root,(_,p)=>{seat.position.x=.4*Math.sin(p*Math.PI);},spec);
+  assert.equal(result.firstFailure.projectedContact,true);
+  assert.ok(result.firstFailure.progress>0 && result.firstFailure.progress<1);
+});
+
+test('轴向脱开后可以抬升，提前横移和实心插接分别失败',()=>{
+  const root=new T.Group();
+  sleeve(root,'shaft',0,2,0,8);
+  const bore=sleeve(root,'socket',2.3,4,4,10);
+  const rule={...spec,type:'axial-exit',objects:['shaft','socket'],mode:'explode'};
+  const pose=(start)=>(_,p)=>{
+    bore.position.x=10*p;
+    bore.position.y=Math.max(0,p-start)*4;
+  };
+  assert.equal(measure(T,root,pose(.5),rule).firstFailure,null);
+  assert.match(measure(T,root,pose(.1),rule).firstFailure.issue,/横移/);
+  bore.geometry.dispose();
+  bore.geometry=new T.LatheGeometry([[0,4],[4,4],[4,10],[0,10],[0,4]]
+    .map(([r,x])=>new T.Vector2(r,x)),64);
+  assert.match(measure(T,root,pose(.5),rule).firstFailure.issue,/径向间隙不足/);
+});
+
+test('分镜必须绑定有效关系，截短测量行程或删去声明会拦截',()=>{
+  const chapters=[{title:'压板接触滑块',mode:'work',from:0,to:1,relations:[spec.id]}];
+  assert.deepEqual(assemblySpecs({chapters,assemblyRelations:[spec]},{final:true}).issues,[]);
+  assert.match(assemblySpecs({chapters,assemblyRelations:[{...spec,to:.5}]},{final:true}).issues[0],/区间/);
+  assert.ok(assemblySpecs({chapters},{final:true}).issues.some(issue=>/缺失/.test(issue)));
+  const unbound=[{...chapters[0],relations:undefined}];
+  assert.match(assemblySpecs({chapters:unbound},{strict:true}).issues[0],/end-face-contact.*压板接触滑块/);
+  assert.ok(assemblySpecs({chapters:unbound},{final:true}).issues.some(issue=>/缺少运动检查/.test(issue)));
+});
+
+test('缺复核为待定，明确失败优先，画面复核仅适用于相同包指纹',()=>{
+  const layers={geometry:{status:'passed'},visual:{status:'unverified'}};
+  assert.equal(deliveryDecision(layers,false,false),'pending-review');
+  assert.equal(deliveryDecision(layers,true,false),'changes-required');
+  const reviews={sourceReview:'pending',visualReview:'pending'};
+  assert.equal(deliveryDecision(layers,true,false,reviews),'changes-required');
+  assert.deepEqual(reviews,{sourceReview:'pending',visualReview:'pending'});
+  assert.equal(deliveryDecision(layers,false,false,reviews),'pending-review');
+  layers.visual.status='passed';
+  assert.equal(deliveryDecision(layers,false,false),'ready');
+  const review={artifactSha256:'artifact',reviewer:'画面复核人',reviewerType:'human',
+    evidence:'已看成片时间点',status:'passed',
+    blindGeometryCheck:{clean:true,orthographic:true,sameDirection:true,independent:true,view:'top',
+      reference:'图 3',file:'top.png',verdict:'passed',observed:{groupCount:2,centerCount:2,orientation:'平行',relief:'压板高于滑块'}},
+    titleFrameCheck:[{clip:'single',title:'压板接触滑块',time:1,file:'chapter.png',verdict:'passed',
+      coreParts:['压板','滑块'],visible:true,foreground:true,observation:'滑块沿压板端面移动'}],
+    evidenceFiles:['top.png','chapter.png']};
+  assert.ok(validVisualReview(review,'artifact'));
+  assert.equal(validVisualReview(review,'other'),false);
+  assert.equal(validVisualReview({...review,evidence:' '},'artifact'),false);
+  assert.equal(validVisualReview({...review,reviewerType:undefined},'artifact'),false);
+});
+
+test('滑块标注按部件 ID 归属',()=>{
+  const pin=['滑块',[0,2.5,0],'slider'];
+  assert.equal(pinOwnerIssue(pin),null);
+  assert.deepEqual(pinOwnerIssue(pin.slice(0,2)),{
+    type:'pinUnbound',label:'滑块',severity:'warning',detail:'标注缺少部件 ID，未检查锚点漂移'
+  });
+});
