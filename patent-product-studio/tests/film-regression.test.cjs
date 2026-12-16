@@ -61,7 +61,7 @@ async function browserChecks(temp) {
       const directory=path.join(temp,example);
       const product='测试 (A+B) #1 50%';
       execFileSync(python,[path.join(root,'scripts/new_project.py'),directory,'--example',example,'--product',product],
-        {timeout:15000,env:{...process.env,PYTHONUTF8:'1'}});
+        {timeout:15000,killSignal:'SIGKILL',env:{...process.env,PYTHONUTF8:'1'}});
       projects[example]=directory;
       const role=example.includes('compare')?'三维对比图解':'三维图解';
       entries[example]=pathToFileURL(path.join(directory,product+'-'+role+'.html')).href;
@@ -92,13 +92,15 @@ async function browserChecks(temp) {
     }
     const verifier=path.join(root,'scripts/verify_delivery.cjs');
     const starter=fileURLToPath(entries.starter), stats=path.join(temp,'verified');
-    const verification=execFileSync(process.execPath,[verifier,starter,stats,'--web-only'],{encoding:'utf8',timeout:45000});
+    const verification=execFileSync(process.execPath,[verifier,starter,stats,'--web-only'],
+      {encoding:'utf8',timeout:45000,killSignal:'SIGKILL'});
     const report=JSON.parse(await fs.readFile(path.join(stats,'delivery-stats.json'),'utf8'));
     assert.deepEqual(JSON.parse(verification),report);
     assert.equal(report.layers.web.status,'passed',JSON.stringify(report.layers.web));
     const legacy=path.join(projects.starter,'index.html');
     await fs.copyFile(starter,legacy);
-    assert.throws(()=>execFileSync(process.execPath,[verifier,starter,path.join(temp,'duplicate-entry'),'--web-only'],{stdio:'pipe',timeout:15000}),/同时包含/);
+    assert.throws(()=>execFileSync(process.execPath,[verifier,starter,path.join(temp,'duplicate-entry'),'--web-only'],
+      {stdio:'pipe',timeout:15000,killSignal:'SIGKILL'}),/同时包含/);
     await fs.unlink(legacy);
     await page.goto(entries.compare+'?film=1');
     await page.waitForFunction(()=>window.productStudio?.renderAt);

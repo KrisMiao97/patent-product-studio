@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+DISTRIBUTION_DIRS = ("agents", "references", "scripts", "templates")
 LOADER = SourceFileLoader("studio_package", str(ROOT / "scripts/package_workbuddy.py"))
 SPEC = importlib.util.spec_from_file_location(LOADER.name, LOADER.path, loader=LOADER)
 assert SPEC is not None
@@ -21,7 +23,20 @@ package = importlib.util.module_from_spec(SPEC)
 LOADER.exec_module(package)
 
 
+def source_paths(root: Path) -> list[Path]:
+    return [root / "SKILL.md", *(path for directory in DISTRIBUTION_DIRS
+                                for path in (root / directory).rglob("*"))]
+
+
 class DistributionTests(unittest.TestCase):
+    def assert_distribution_members(self, names: Iterable[str], *, flattened: bool = False) -> None:
+        for name in names:
+            segments = name.split("/")
+            if flattened:
+                segments.extend(segments[-1].split("--"))
+            forbidden = {"tests", ".ds_store"}.intersection(segment.casefold() for segment in segments)
+            self.assertFalse(forbidden, f"Forbidden distribution member: {name}")
+
     def test_reproducible_and_equal_scaffold(self):
         native, buddy, manifest = package.payloads()
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
@@ -53,7 +68,7 @@ class DistributionTests(unittest.TestCase):
                 a, b = root / "native" / example, root / "workbuddy" / example
                 for script, project in ((root / "codex", a), (root / "wb", b)):
                     subprocess.run([sys.executable, str(script / "scripts/new_project.py"),
-                                    str(project), "--example", example], check=True, capture_output=True)
+                                    str(project), "--example", example], check=True, capture_output=True, timeout=20)
                 self.assertEqual(package.tree_entries(a), package.tree_entries(b), example)
                 role = "三维对比图解" if "compare" in example else "三维图解"
                 self.assertTrue((b / f"{example}-{role}.html").is_file())
@@ -65,37 +80,73 @@ class DistributionTests(unittest.TestCase):
                         self.assertNotRegex(file.read_text(encoding="utf-8"), old_page, file.name)
 
     def test_distribution_excludes_tests_and_finder_metadata(self):
-        def check_members(names: Iterable[str]) -> None:
-            for name in names:
-                with self.subTest(name=name):
-                    components = name.split("/")
-                    self.assertNotIn("tests", components)
-                    self.assertNotIn(".DS_Store", components)
-
-        # Canonical files are the source paths used to produce both package layouts.
-        _, _, manifest = package.payloads()
+        paths = source_paths(ROOT)
+        self.assertTrue((ROOT / "SKILL.md").is_file())
+        for directory in DISTRIBUTION_DIRS:
+            self.assertTrue((ROOT / directory).is_dir())
         self.assertTrue((ROOT / "tests/test_distribution.py").is_file())
-        self.assertIn("scripts/package_workbuddy.py", manifest["canonical_files"])
-        check_members(manifest["canonical_files"])
+        self.assert_distribution_members(path.relative_to(ROOT).as_posix() for path in paths)
+
+        codex = {"build-manifest.json"}
+        workbuddy = {"SKILL.md", "build-manifest.json"}
+        for path in paths:
+            relative = path.relative_to(ROOT)
+            if not path.is_file() or "__pycache__" in relative.parts or path.suffix == ".pyc":
+                continue
+            if relative.as_posix() == "scripts/package_workbuddy.py":
+                continue
+            directory, *nested = relative.parts
+            if directory == "templates" and path.suffix.lower() == ".mp4":
+                continue
+            codex.add(relative.as_posix())
+            if directory != "agents" and nested:
+                workbuddy.add(directory + "/" + "--".join(nested))
+
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
-            for layout in ("codex", "workbuddy"):
+            for layout, expected in (("codex", codex), ("workbuddy", workbuddy)):
                 output = Path(folder) / f"{layout}.zip"
                 package.build(output, layout=layout)
                 with zipfile.ZipFile(output) as archive:
-                    check_members(archive.namelist())
+                    names = archive.namelist()
+                    self.assert_distribution_members(names, flattened=layout == "workbuddy")
+                    self.assertCountEqual(names, expected)
+
+    def test_distribution_check_rejects_nested_and_flattened_finder_metadata(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            copy = root / "source"
+            copy.mkdir()
+            shutil.copyfile(ROOT / "SKILL.md", copy / "SKILL.md")
+            for directory in DISTRIBUTION_DIRS:
+                shutil.copytree(ROOT / directory, copy / directory)
+            nested = "templates/shared/.DS_Store"
+            (copy / nested).write_bytes(b"Finder regression fixture")
+            with self.assertRaisesRegex(AssertionError, re.escape(nested)):
+                self.assert_distribution_members(path.relative_to(copy).as_posix() for path in source_paths(copy))
+
+            for layout, forbidden in (("codex", nested), ("workbuddy", "templates/shared--.DS_Store")):
+                output = root / f"{layout}.zip"
+                subprocess.run([sys.executable, "-B", str(copy / "scripts/package_workbuddy.py"),
+                                str(output), "--layout", layout], check=True, capture_output=True, timeout=20)
+                with zipfile.ZipFile(output) as archive:
+                    names = archive.namelist()
+                    self.assertIn(forbidden, names)
+                    with self.assertRaisesRegex(AssertionError, re.escape(forbidden)):
+                        self.assert_distribution_members(names, flattened=layout == "workbuddy")
 
     def test_product_filename_boundaries(self):
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / "设备三维图解"
             cmd = [sys.executable, str(ROOT / "scripts/new_project.py"), str(target)]
-            self.assertNotEqual(subprocess.run(cmd + ["--product", ":/?"], capture_output=True, check=False).returncode, 0)
+            self.assertNotEqual(subprocess.run(cmd + ["--product", ":/?"], capture_output=True,
+                                               check=False, timeout=20).returncode, 0)
             self.assertFalse(target.exists())
-            subprocess.run(cmd, check=True, capture_output=True)
+            subprocess.run(cmd, check=True, capture_output=True, timeout=20)
             self.assertTrue((target / "设备-三维图解.html").is_file())
-            self.assertNotEqual(subprocess.run(cmd, capture_output=True, check=False).returncode, 0)
+            self.assertNotEqual(subprocess.run(cmd, capture_output=True, check=False, timeout=20).returncode, 0)
             name = "CON.设备/型号:" + "测" * 100
             other = Path(folder) / "long"
-            subprocess.run(cmd[:-1] + [str(other), "--product", name], check=True, capture_output=True)
+            subprocess.run(cmd[:-1] + [str(other), "--product", name], check=True, capture_output=True, timeout=20)
             entry, = other.glob("*-三维图解.html")
             self.assertTrue(entry.name.startswith("_CON.设备-型号-"))
             self.assertLessEqual(len(entry.name.encode("utf-8")), 255)
@@ -155,7 +206,7 @@ package.build(Path(sys.argv[2]),Path(sys.argv[3]))
             proc = subprocess.run([sys.executable, "-B", "-c", script,
                                    str(ROOT / "scripts/package_workbuddy.py"),
                                    str(root / "aborted.zip"), str(install)],
-                                  check=False, capture_output=True)
+                                  check=False, capture_output=True, timeout=20)
             self.assertEqual(proc.returncode, 37, proc.stderr)
             self.assertFalse(install.exists())
             with package.installation_lock(root):

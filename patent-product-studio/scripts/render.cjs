@@ -53,12 +53,13 @@ async function main(o) {
   await requireNewOutput(o.out);
   const ff=resolveFfmpeg(true);
   if (!ff.ok) {
-    const fallback='可先交付支持页面内播放的离线交互网页，用系统录屏留样，或用 snapshot.cjs 导出关键帧 PNG。';
+    const location=ff.executable?'（'+ff.executable+'）':'';
+    const fallback='可先交付支持页面内播放的离线交互网页。浏览器可用时，可用 snapshot.cjs 导出关键帧 PNG。系统录屏可留样，不抵正式成片。';
     if (ff.reason==='missing-libx264')
-      throw Error('FFmpeg（'+ff.executable+'）不支持 libx264 编码，常见于精简版或 Playwright 内置版。请安装完整版，或用 FFMPEG 指定完整版路径。'+fallback);
+      throw Error('FFmpeg'+location+'不支持 libx264 编码，常见于精简版或 Playwright 内置版。请安装完整版，或用 FFMPEG 指定完整版路径。'+fallback);
     if (ff.reason==='missing-ffmpeg')
-      throw Error('未找到可用的 FFmpeg（'+ff.executable+'）。可安装完整版（macOS：brew install ffmpeg；Windows：winget install Gyan.FFmpeg），或设置 FFMPEG 路径。'+fallback);
-    throw Error('检测 FFmpeg（'+ff.executable+'）失败：'+ff.detail+'。可通过 FFMPEG 指定可用的完整版路径。');
+      throw Error('未找到可用的 FFmpeg'+location+'。可安装完整版（macOS：brew install ffmpeg；Windows：winget install Gyan.FFmpeg），或设置 FFMPEG 路径。'+fallback);
+    throw Error('检测 FFmpeg'+location+'失败：'+ff.detail+'。可通过 FFMPEG 指定可用的完整版路径。'+fallback);
   }
   const {browser,detail}=await launchBrowser(['--enable-unsafe-swiftshader','--disable-background-timer-throttling']);
   if (!browser) throw Error(detail);
@@ -102,8 +103,16 @@ async function main(o) {
     }
     console.log(JSON.stringify({output:o.out,frames,fps:o.fps,width:o.width,height:o.height,duration:frames/o.fps}));
   } finally {
-    if(enc){if(enc.child.exitCode===null && !enc.child.killed) enc.child.kill();await enc.exit;}
-    await browser.close();await fs.rm(tmp,{force:true});
+    try {
+      if (enc) {
+        if (enc.child.exitCode===null && !enc.child.killed) enc.child.kill();
+        await enc.exit;
+      }
+    } catch (error) { console.warn('清理 FFmpeg 进程失败：'+error.message); }
+    try { await browser.close(); }
+    catch (error) { console.warn('关闭浏览器失败：'+error.message); }
+    try { await fs.rm(tmp,{force:true}); }
+    catch (error) { console.warn('清理成片临时文件失败：'+error.message); }
   }
 }
 if(process.argv.includes('--help')) console.log(help);

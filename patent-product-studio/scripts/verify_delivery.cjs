@@ -353,6 +353,16 @@ function expectedTitleFrames(runtime,stats,product) {
   });
 }
 
+function applyPinIssues(stats,pinIssues,final) {
+  stats.pinIssues=pinIssues.map(issue=>({...issue,severity:final?'error':'warning'}));
+  if (!stats.pinIssues.length) return;
+  const detail='pinUnbound：'+stats.pinIssues.length+' 条采样标注缺少部件 ID，详见 pinIssues';
+  if (!final) return detail;
+  const geometry=stats.layers.geometry;
+  geometry.status='failed';
+  geometry.issues=[...(geometry.issues??[]),detail];
+}
+
 async function verify(entryPage, output, options) {
   const {webOnly,strict,checksPath,requireWorkEvidence,staticOnly,final,visualReviewPath}=options;
   try {
@@ -511,21 +521,15 @@ async function verify(entryPage, output, options) {
       }
     }
     if (runtime?.project.workProduct && !runtime.project.comparison) {
-      stats.pinIssues=runtime.pinIssues.map(issue=>({...issue,severity:final?'error':'warning'}));
-      if (stats.pinIssues.length) {
-        const detail='pinUnbound：'+stats.pinIssues.length+' 条采样标注缺少部件 ID，详见 pinIssues';
-        if (final) {
-          layers.geometry.status='failed';
-          layers.geometry.issues=[...(layers.geometry.issues??[]),detail];
-        } else console.error(detail);
-      }
+      const warning=applyPinIssues(stats,runtime.pinIssues,final);
+      if (warning) console.error(warning);
     }
     const filmIssues=[];
     const omitted=!webOnly && entries.length===0 && mp4Files.length===0;
     const ff=mp4Files.length?resolveFfmpeg(false):null;
     if (omitted) layers.film=unverified('missing-deliverable','约定含 MP4，影片未生成，属于部分交付');
     else if (!mp4Files.length && !entries.length) layers.film={status:'not-applicable'};
-    else if (ff && !ff.ok && !(ff.explicit && ff.reason==='missing-h264-decoder'))
+    else if (ff && !ff.ok && !(ff.explicit && ff.spawned))
       layers.film=unverified('ffmpeg-unavailable','影片已保留，本次未解码');
     else {
       const assets=[...entries,...mp4Files.filter(name=>!registered.has(name)).map(name=>[null,encodeURIComponent(name)])];
@@ -533,12 +537,12 @@ async function verify(entryPage, output, options) {
         const name=filmName(value);
         try {
           if (!mp4Files.includes(name)) throw Error('影片登记缺少对应文件：'+name);
-          if (!ff.ok) throw Error('FFmpeg（'+ff.executable+'）不支持 H.264 解码：'+ff.detail);
           const comparison=runtime?.project.comparison?.find(item=>item.id===key);
           const chapters=comparison?.chapters??runtime?.project.chapters??product?.chapters??[];
           const duration=runtime?.project.duration??product?.duration;
           if (runtime || chapters.length) checkTimeline(chapters,duration);
           const result=extractFrames(ff.executable,path.join(directory,name),chapters,duration);
+          if (!ff.ok) throw Error('显式 FFmpeg（'+ff.executable+'）未通过 H.264 解码能力检查：'+ff.detail);
           stats.clips.push({key,filename:name,fps:result.fps,duration:result.duration,frames:result.frameCount,
             chapterCount:chapters.length,width:result.width,height:result.height,cuts:result.cuts});
         } catch(error) { filmIssues.push({file:name,detail:error.message}); }
@@ -631,12 +635,14 @@ async function verify(entryPage, output, options) {
     }
     return failed?2:omitted?3:final && stats.releaseStatus!=='ready'?4:0;
   } finally {
-    if (stage) await fs.rm(stage,{force:true,recursive:true});
-    if (browser) await browser.close();
+    try { if (stage) await fs.rm(stage,{force:true,recursive:true}); }
+    catch (error) { console.warn('清理验收临时目录失败：'+error.message); }
+    try { if (browser) await browser.close(); }
+    catch (error) { console.warn('关闭浏览器失败：'+error.message); }
   }
 }
 
-module.exports={checkWorkEvidence};
+module.exports={checkWorkEvidence,applyPinIssues};
 
 if (require.main===module) {
   const [page,out,...flags]=process.argv.slice(2);

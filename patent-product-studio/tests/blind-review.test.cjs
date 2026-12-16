@@ -12,7 +12,7 @@ const root=path.join(__dirname,'..');
 const python=process.env.STUDIO_PYTHON||'python3';
 
 function run(program,params) {
-  const result=spawnSync(program,params,{encoding:'utf8',timeout:45000,windowsHide:true,
+  const result=spawnSync(program,params,{encoding:'utf8',timeout:45000,killSignal:'SIGKILL',windowsHide:true,
     env:{...process.env,PYTHONUTF8:'1'}});
   if (result.error) throw result.error;
   return result;

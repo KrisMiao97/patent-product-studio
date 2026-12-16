@@ -365,15 +365,27 @@ test('点击已登记影片后仍可测驱动行程并核对已导出分镜',t=>
 
 const runtimeSource=fs.readFileSync(require.resolve('../scripts/runtime-tools.cjs'),'utf8');
 const darwinFfmpeg='/opt/homebrew/bin/ffmpeg';
+const darwinStandard=[darwinFfmpeg,'/usr/local/bin/ffmpeg'];
 
-function mockRuntime({platform='darwin',env={},installed=[],probe,now=()=>0}) {
+function mockRuntime({platform='darwin',env={},installed=[],aliases={},statErrors={},probe,now=()=>0}) {
   const calls=[];
+  const checked=[];
   const module={};
   vm.runInNewContext(runtimeSource,{
     module,process:{platform,env},
     require(name) {
       if (name==='node:path') return platform==='win32'?path.win32:path.posix;
-      if (name==='node:fs') return {statSync:file=>({isFile:()=>installed.includes(file)})};
+      if (name==='node:fs') return {
+        realpathSync(file) {
+          if (!installed.includes(file) || statErrors[file]) throw spawnError(statErrors[file]??'ENOENT').error;
+          return aliases[file]??file;
+        },
+        statSync(file) {
+          checked.push(file);
+          if (!installed.includes(file) || statErrors[file]) throw spawnError(statErrors[file]??'ENOENT').error;
+          return {isFile:()=>true};
+        }
+      };
       if (name==='node:perf_hooks') return {performance:{now}};
       if (name==='node:child_process') return {
         spawnSync(executable,args,options) {
@@ -384,25 +396,29 @@ function mockRuntime({platform='darwin',env={},installed=[],probe,now=()=>0}) {
       return require(name);
     }
   });
-  return {...module.exports,calls};
+  return {...module.exports,calls,checked};
 }
 
 const listing=(stdout,stderr='')=>({status:0,stdout,stderr});
+const table=rows=>'Codecs:\n V..... = Video\n ------\n'+rows+'\n';
 const spawnError=code=>({status:null,error:Object.assign(Error('probe '+code),{code})});
+const fullProbe=(_name,args)=>listing('',table(args.includes('-encoders')?' V....D libx264 H.264':' VFS..D h264 H.264'));
 
 test('空白 FFMPEG 按未设处理，PATH 精简版不能遮蔽能力完整的标准位置',()=>{
+  const limited='/first/bin/ffmpeg';
   const runtime=mockRuntime({
-    env:{FFMPEG:'  \t '},installed:[darwinFfmpeg],
-    probe:(name,args)=>name==='ffmpeg'?listing(' V..... vp8 \n'):
-      listing('',args.includes('-encoders')?' V....D libx264 H.264\n':' VFS..D h264 H.264\n')
+    env:{FFMPEG:'  \t ',PATH:'/first/bin'},installed:[limited,darwinFfmpeg],
+    probe:(name,args)=>name===limited?listing(table(' V..... vp8')):fullProbe(name,args)
   });
-  assert.deepEqual(Array.from(runtime.ffmpegCandidates()),['ffmpeg',darwinFfmpeg]);
-  assert.deepEqual({...runtime.resolveFfmpeg(true)},{ok:true,executable:darwinFfmpeg,explicit:false});
+  assert.deepEqual(Array.from(runtime.ffmpegCandidates()),[limited,...darwinStandard]);
+  assert.deepEqual({...runtime.resolveFfmpeg(true)},{
+    ok:true,executable:darwinFfmpeg,explicit:false,spawned:true,reason:null,detail:null
+  });
   assert.equal(runtime.ffmpegAvailable(),true);
   assert.deepEqual(runtime.calls.map(({executable,args})=>[executable,args]),[
-    ['ffmpeg',['-hide_banner','-encoders']],
+    [limited,['-hide_banner','-encoders']],
     [darwinFfmpeg,['-hide_banner','-encoders']],
-    ['ffmpeg',['-hide_banner','-decoders']],
+    [limited,['-hide_banner','-decoders']],
     [darwinFfmpeg,['-hide_banner','-decoders']]
   ]);
   assert.deepEqual(runtime.calls[0].options,{
@@ -410,62 +426,102 @@ test('空白 FFMPEG 按未设处理，PATH 精简版不能遮蔽能力完整的�
   });
 });
 
-test('Windows 只从已验证的绝对根构造标准位置且按安装顺序查找',()=>{
+test('忽略 PATH 相对项与空项，越过精简版与同一文件的软链，命中后续非标准完整版本',()=>{
+  const limited='/first/bin/ffmpeg', alias='/alias/bin/ffmpeg', full='/another/bin/ffmpeg';
+  const runtime=mockRuntime({
+    env:{PATH:':.:relative:/first/bin:/alias/bin:/another/bin::/opt/homebrew/bin'},
+    installed:['ffmpeg','relative/ffmpeg',limited,alias,full],aliases:{[alias]:limited},
+    probe:(name,args)=>name===limited?listing(table(' V..... vp8')):fullProbe(name,args)
+  });
+  assert.deepEqual(Array.from(runtime.ffmpegCandidates()),[limited,alias,full,...darwinStandard]);
+  assert.equal(runtime.resolveFfmpeg(false).executable,full);
+  assert.deepEqual(runtime.calls.map(call=>call.executable),[limited,full]);
+  assert.deepEqual(runtime.checked,[limited,full]);
+});
+
+test('只有相对或空 PATH 时不会探测当前目录，惰性检查保留权限失败',()=>{
+  const ignored=mockRuntime({env:{PATH:':.:relative:'},installed:['ffmpeg','relative/ffmpeg']});
+  assert.equal(ignored.resolveFfmpeg().reason,'missing-ffmpeg');
+  assert.deepEqual(ignored.calls,[]);
+  const denied='/denied/bin/ffmpeg';
+  const runtime=mockRuntime({env:{PATH:'/denied/bin'},statErrors:{[denied]:'EACCES'}});
+  assert.deepEqual({...runtime.resolveFfmpeg()},{
+    ok:false,executable:denied,explicit:false,spawned:false,reason:'probe-failed',detail:'probe EACCES'
+  });
+  assert.deepEqual(runtime.calls,[]);
+});
+
+test('Windows 只从绝对 PATH 和有效的标准安装根查找 ffmpeg.exe',()=>{
   const drive='T'+':';
-  const app=path.win32.join(drive+path.win32.sep,'Users','Demo','AppData','Local');
-  const data=path.win32.join(drive+path.win32.sep,'ProgramData');
+  const root=drive+path.win32.sep;
+  const app=path.win32.join(root,'Users','Demo','AppData','Local');
+  const data=path.win32.join(root,'ProgramData');
+  const pathDir=path.win32.join(root,'Tools');
   const winget=path.win32.join(app,'Microsoft','WinGet','Links','ffmpeg.exe');
   const choco=path.win32.join(data,'chocolatey','bin','ffmpeg.exe');
-  const system=path.win32.join(drive+path.win32.sep,'ffmpeg','bin','ffmpeg.exe');
-  const installed=[winget,choco,system];
-  const valid=mockRuntime({platform:'win32',installed,env:{LOCALAPPDATA:app,ProgramData:data,SystemDrive:drive}});
-  assert.deepEqual(Array.from(valid.ffmpegCandidates()),['ffmpeg',...installed]);
-  const invalid=mockRuntime({platform:'win32',installed,env:{LOCALAPPDATA:'',ProgramData:'relative',SystemDrive:'/' }});
-  assert.deepEqual(Array.from(invalid.ffmpegCandidates()),['ffmpeg']);
+  const system=path.win32.join(root,'ffmpeg','bin','ffmpeg.exe');
+  const valid=mockRuntime({platform:'win32',env:{
+    LOCALAPPDATA:app,ProgramData:data,SystemDrive:drive,
+    PATH:[pathDir,'','relative',path.win32.sep+'rooted-without-drive'].join(path.win32.delimiter)
+  }});
+  assert.deepEqual(Array.from(valid.ffmpegCandidates()),[path.win32.join(pathDir,'ffmpeg.exe'),winget,choco,system]);
+  const invalid=mockRuntime({platform:'win32',env:{LOCALAPPDATA:'',ProgramData:'relative',SystemDrive:'/'}});
+  assert.deepEqual(Array.from(invalid.ffmpegCandidates()),[]);
+  assert.equal(invalid.resolveFfmpeg().reason,'missing-ffmpeg');
 });
 
 test('显式 FFMPEG 固定相对路径或使用命令名，失败时只检查显式项',()=>{
   for (const [value,expected,encode,response,reason] of [
     [' ./local/ffmpeg ',path.posix.resolve('./local/ffmpeg'),true,spawnError('ENOENT'),'missing-ffmpeg'],
-    [' ffmpeg-custom ','ffmpeg-custom',true,listing(' V..... libx265 available\n'),'missing-libx264'],
-    [' ffmpeg-custom ','ffmpeg-custom',false,listing(' V..... h264_videotoolbox available\n'),'missing-h264-decoder'],
+    [' ffmpeg-custom ','ffmpeg-custom',true,listing(table(' V..... libx265 available')),'missing-libx264'],
+    [' ffmpeg-custom ','ffmpeg-custom',false,listing(table(' V..... h264_videotoolbox available')),'missing-h264-decoder'],
     [' ffmpeg-custom ','ffmpeg-custom',false,spawnError('EACCES'),'probe-failed'],
     [' ffmpeg-custom ','ffmpeg-custom',false,spawnError('ENOBUFS'),'probe-failed'],
     [' ffmpeg-custom ','ffmpeg-custom',false,{status:17,stdout:'',stderr:'bad binary'},'probe-failed']
   ]) {
     const runtime=mockRuntime({env:{FFMPEG:value},installed:[darwinFfmpeg],probe:()=>response});
     assert.deepEqual(Array.from(runtime.ffmpegCandidates()),[expected]);
-    const {ok,executable,explicit,reason:actual,detail}=runtime.resolveFfmpeg(encode);
-    assert.deepEqual({ok,executable,explicit,reason:actual},{ok:false,executable:expected,explicit:true,reason});
+    const {ok,executable,explicit,spawned,reason:actual,detail}=runtime.resolveFfmpeg(encode);
+    assert.deepEqual({ok,executable,explicit,spawned,reason:actual},{
+      ok:false,executable:expected,explicit:true,spawned:!response.error,reason
+    });
     assert.ok(detail);
     assert.deepEqual(runtime.calls.map(call=>call.executable),[expected]);
   }
 });
 
-test('自动探测区分找不到、缺少编解码能力与探测错误，且总时限覆盖后续候选',()=>{
-  const installed=[darwinFfmpeg,'/usr/local/bin/ffmpeg'];
-  for (const [response,encode,reason] of [
-    [spawnError('ENOENT'),false,'missing-ffmpeg'],
-    [listing(' V..... vp8 \n'),false,'missing-h264-decoder'],
-    [listing(' V..... vp8 \n'),true,'missing-libx264'],
-    [spawnError('ETIMEDOUT'),true,'probe-failed']
+test('严格读取名称列，描述里的 libx264 与空编解码器输出均不能通过',()=>{
+  for (const [output,reason] of [
+    [table(' V....D libx264rgb    RGB encoder (libx264 wrapper)'),'missing-libx264'],
+    ['', 'probe-failed'],
+    [' V....D libx264 H.264 without table header', 'probe-failed'],
+    [table(''), 'probe-failed']
   ]) {
-    const runtime=mockRuntime({installed,
-      probe:executable=>executable===darwinFfmpeg?response:spawnError('ENOENT')
-    });
-    const status=runtime.resolveFfmpeg(encode);
-    assert.equal(status.ok,false);
-    assert.equal(status.explicit,false);
-    assert.equal(status.reason,reason);
-    if (reason!=='missing-ffmpeg') assert.equal(status.executable,darwinFfmpeg);
+    const runtime=mockRuntime({env:{FFMPEG:'explicit'},probe:()=>listing(output)});
+    const result=runtime.resolveFfmpeg(true);
+    assert.equal(result.ok,false);
+    assert.equal(result.spawned,true);
+    assert.equal(result.reason,reason);
   }
+});
+
+test('自动探测有总时限，首项开始前耗尽也返回超时结果',()=>{
   let elapsed=0;
-  const runtime=mockRuntime({installed,now:()=>elapsed,probe:()=>{
+  const runtime=mockRuntime({installed:darwinStandard,now:()=>elapsed,probe:()=>{
     elapsed+=12000;
     return spawnError('ETIMEDOUT');
   }});
-  assert.equal(runtime.resolveFfmpeg().reason,'probe-failed');
+  assert.deepEqual({...runtime.resolveFfmpeg()},{
+    ok:false,executable:darwinStandard[1],explicit:false,spawned:false,reason:'probe-failed',detail:'FFmpeg 探测超时'
+  });
   assert.deepEqual(runtime.calls.map(call=>call.options.timeout),[10000,8000]);
+  let clockReads=0;
+  const expired=mockRuntime({installed:darwinStandard,now:()=>clockReads++===0?0:20000});
+  assert.deepEqual({...expired.resolveFfmpeg()},{
+    ok:false,executable:darwinFfmpeg,explicit:false,spawned:false,reason:'probe-failed',detail:'FFmpeg 探测超时'
+  });
+  assert.deepEqual(expired.calls,[]);
+  assert.deepEqual(expired.checked,[]);
 });
 
 function mockFFmpeg(fixture) {
@@ -485,10 +541,16 @@ child.spawnSync=(program,args,options)=>{
   }
   if (program!==process.env.FFMPEG) throw Error('Unexpected fallback to '+program);
   if (mode==='missing') return {status:null,error:Object.assign(Error('missing fixture executable'),{code:'ENOENT'})};
+  if (mode==='denied') return {status:null,error:Object.assign(Error('permission denied'),{code:'EACCES'})};
   if (mode==='probe-failed') return {status:7,stderr:'bad fixture binary'};
-  if (args.includes('-encoders')) return {status:0,stdout:' V..... libx265 only',stderr:''};
-  if (args.includes('-decoders')) return {status:0,stdout:mode==='bad-film'?' VFS..D h264 H.264':' V..... vp8 only',stderr:''};
-  return {status:1,stderr:'corrupt fixture video'};
+  if (mode==='decode-exits-183') {
+    if (args.includes('-version')) return {status:0,stdout:'ffmpeg version fixture',stderr:''};
+    return {status:183,stderr:args.includes('-decoders')?'decoder probe exited 183':'film decode exited 183'};
+  }
+  if (args.includes('-encoders')) return {status:0,stdout:'Encoders:\\n ------\\n V..... libx265 only\\n',stderr:''};
+  if (args.includes('-decoders')) return {status:0,stdout:'Decoders:\\n ------\\n'+
+    (mode==='bad-film'?' VFS..D h264 H.264':' V..... vp8 only'),stderr:''};
+  return {status:1,stderr:mode==='bad-film'?'corrupt fixture video':'H.264 decoder unavailable'};
 };
 `);
   return {
@@ -530,7 +592,7 @@ test('导片先校验输入输出，探测失败输出中文提示且不启动�
     assert.ifError(result.error);
     assert.equal(result.status,1,result.stderr);
     assert.equal(result.stdout,'');
-    for (const message of [...messages,/FFMPEG/]) assert.match(result.stderr,message);
+    for (const message of [...messages,/FFMPEG/,/浏览器可用时.*snapshot\.cjs/,/录屏.*不抵正式成片/]) assert.match(result.stderr,message);
     assert.ok(result.stderr.includes(mock.executable));
     assert.equal(fs.existsSync(movie),false);
     assert.deepEqual(mock.calls(),[{program:mock.executable,args:['-hide_banner','-encoders']}]);
@@ -554,7 +616,8 @@ test('验收仅在已有影片时探测，显式精简解码器与坏片属于�
     'window.productFilms = Object.create(null);\nwindow.productFilms["single"] = '+JSON.stringify(encodeURIComponent(filename))+';\n');
   for (const [mode,code,status,detail] of [
     ['missing',0,'unverified','ffmpeg-unavailable'],
-    ['limited',2,'failed','不支持 H.264 解码'],
+    ['denied',0,'unverified','ffmpeg-unavailable'],
+    ['limited',2,'failed','H.264 decoder unavailable'],
     ['bad-film',2,'failed','corrupt fixture video']
   ]) {
     const result=verify(mode,mode);
@@ -564,11 +627,82 @@ test('验收仅在已有影片时探测，显式精简解码器与坏片属于�
     assert.ok((film.reason??film.issues[0].detail).includes(detail));
     const [probe,...decode]=mock.calls();
     assert.deepEqual(probe,{program:mock.executable,args:['-hide_banner','-decoders']});
-    if (mode==='bad-film') {
+    if (status==='failed') {
       assert.equal(decode.length,1);
       assert.equal(decode[0].program,mock.executable);
       assert.ok(decode[0].args.includes(fs.realpathSync(movie)));
     } else assert.deepEqual(decode,[]);
   }
   assert.equal(fs.readFileSync(movie,'utf8'),'mock');
+});
+
+test('显式 FFmpeg 可运行但 -decoders 与实际解码退出 183 时，普通和最终验收均失败',t=>{
+  const fixture=deliveryFixture(t);
+  const mock=mockFFmpeg(fixture);
+  const mode='decode-exits-183';
+  const version=spawnSync(process.execPath,[...mock.nodeArgs,'-e',
+    'const result=require("node:child_process").spawnSync(process.env.FFMPEG,["-version"]);'+
+    'console.log(result.stdout);process.exitCode=result.status;'
+  ],{encoding:'utf8',timeout:15000,env:{...process.env,...mock.env(mode)}});
+  assert.ifError(version.error);
+  assert.equal(version.status,0,version.stderr);
+  assert.match(version.stdout,/ffmpeg version fixture/);
+  assert.deepEqual(mock.calls(),[{program:mock.executable,args:['-version']}]);
+
+  const filename='夹具-工作原理.mp4';
+  const movie=path.join(fixture.directory,filename);
+  fs.writeFileSync(movie,'mock');
+  fs.writeFileSync(path.join(fixture.directory,'films.js'),
+    'window.productFilms = Object.create(null);\nwindow.productFilms["single"] = '+JSON.stringify(encodeURIComponent(filename))+';\n');
+
+  for (const [name,flags] of [['ordinary',[]],['final',['--final']]]) {
+    const report=verifyFixture(fixture,name,['--static-only',...flags],mock.env(mode),mock.nodeArgs);
+    assert.equal(report.code,2,report.stderr);
+    assert.equal(report.stats.layers.film.status,'failed');
+    assert.match(report.stats.layers.film.issues[0].detail,/film decode exited 183/);
+    assert.equal(report.stats.releaseStatus,'changes-required');
+    const [probe,decode,...extra]=mock.calls();
+    assert.deepEqual(probe,{program:mock.executable,args:['-hide_banner','-decoders']});
+    assert.equal(decode.program,mock.executable);
+    assert.ok(decode.args.includes(fs.realpathSync(movie)));
+    assert.deepEqual(extra,[]);
+  }
+});
+
+test('导片与验收清理失败时仍分别清理浏览器和临时文件，并保留主错误',t=>{
+  const fixture=deliveryFixture(t);
+  const preload=path.join(fixture.root,'cleanup-fixture.cjs');
+  const log=path.join(fixture.root,'cleanup.jsonl');
+  fs.writeFileSync(preload,`
+const fs=require('node:fs');
+const files=require('node:fs/promises');
+const runtime=require(${JSON.stringify(require.resolve('../scripts/runtime-tools.cjs'))});
+const note=action=>fs.appendFileSync(process.env.STUDIO_TEST_CLEANUP_LOG,action+'\\n');
+runtime.resolveFfmpeg=()=>({ok:true,executable:'ffmpeg'});
+runtime.launchBrowser=async()=>({browser:{
+  newPage:async()=>{throw Error('primary render error')},
+  close:async()=>{note('close');throw Error('fixture close error')}
+}});
+files.rm=async()=>{note('rm');throw Error('fixture rm error')};
+files.rename=async()=>{throw Error('primary publish error')};
+`);
+  const entry=path.join(fixture.directory,fixture.entry);
+  for (const [script,target,primary,order] of [
+    ['render.cjs','new.mp4','primary render error',['close','rm']],
+    ['verify_delivery.cjs','verified','primary publish error',['rm','close']]
+  ]) {
+    const output=path.join(fixture.root,target);
+    const result=spawnSync(process.execPath,
+      ['--require',preload,path.resolve(__dirname,'../scripts',script),entry,output],{
+        encoding:'utf8',timeout:15000,env:{...process.env,STUDIO_TEST_CLEANUP_LOG:log}
+      });
+    assert.ifError(result.error);
+    assert.equal(result.status,1,result.stderr);
+    assert.equal(result.stdout,'');
+    assert.match(result.stderr,/fixture close error/);
+    assert.match(result.stderr,/fixture rm error/);
+    assert.equal(result.stderr.trim().split('\n').at(-1),primary);
+    assert.deepEqual(fs.readFileSync(log,'utf8').trim().split('\n'),order);
+    fs.unlinkSync(log);
+  }
 });

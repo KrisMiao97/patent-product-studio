@@ -9,6 +9,7 @@ const context={window:{}};
 vm.runInNewContext(fs.readFileSync(require.resolve('../templates/shared/assembly-checks.js'),'utf8'),context);
 const {measure}=context.window.StudioAssembly;
 const {pinOwnerIssue}=require('../templates/shared/audit.js');
+const {applyPinIssues}=require('../scripts/verify_delivery.cjs');
 
 function rotary(root,name,profile) {
   const geometry=new T.LatheGeometry(profile.map(([r,x])=>new T.Vector2(r,x)),64);
@@ -108,4 +109,19 @@ test('滑块标注按部件 ID 归属',()=>{
   assert.deepEqual(pinOwnerIssue(pin.slice(0,2)),{
     type:'pinUnbound',label:'滑块',severity:'warning',detail:'标注缺少部件 ID，未检查锚点漂移'
   });
+});
+
+test('滑块在工作进度 0.5 丢失部件归属时，普通诊断警告、最终验收失败',()=>{
+  const unbound=pinOwnerIssue(['滑块',[0,2.5,0]]);
+  assert.ok(unbound);
+  const sample={...unbound,mode:'work',progress:.5};
+  const provideStats=()=>({layers:{geometry:{status:'passed',issues:[]}}});
+  const ordinary=provideStats(), final=provideStats();
+  assert.match(applyPinIssues(ordinary,[sample],false),/pinUnbound.*1/);
+  assert.deepEqual(ordinary.pinIssues,[{...sample,severity:'warning'}]);
+  assert.deepEqual(ordinary.layers.geometry,{status:'passed',issues:[]});
+  assert.equal(applyPinIssues(final,[sample],true),undefined);
+  assert.deepEqual(final.pinIssues,[{...sample,severity:'error'}]);
+  assert.equal(final.layers.geometry.status,'failed');
+  assert.match(final.layers.geometry.issues[0],/pinUnbound.*1/);
 });
