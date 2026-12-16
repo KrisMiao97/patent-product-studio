@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, "codex/**"]
+    branches: ["**"]
   pull_request:
 
 permissions:
@@ -39,7 +39,7 @@ jobs:
           done
 
       - name: Python syntax and correctness
-        run: ruff check --select E9,F63,F7,F82 patent-product-studio
+        run: ruff check --select E9,F63,F7,F82 .
 
       - name: Ruff diagnostics on changed Python lines
         env:

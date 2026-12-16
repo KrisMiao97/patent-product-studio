@@ -1,4 +1,4 @@
-"""Check Ruff diagnostics whose reported lines changed between two commits."""
+"""Check changed Python files for hard errors and lint changed lines."""
 
 import json
 import os
@@ -10,68 +10,69 @@ HUNK = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 FILE_MODES = {"100644", "100755"}
 
 
-def git(*args):
-    return subprocess.check_output(["git", *args])
+def resolve(*args):
+    result = subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+    return result.stdout.strip() if result.returncode == 0 else ""
 
 
 def commit(revision):
-    result = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"{revision}^{{commit}}"],
-        stdout=subprocess.PIPE,
-        check=False,
-    )
-    return result.stdout.decode("ascii").strip()
+    return resolve("rev-parse", "--verify", "--quiet", "--end-of-options", f"{revision}^{{commit}}")
 
 
 def changed_lines(base, head):
-    raw = git("diff", "--raw", "-z", "--no-abbrev", "--find-renames", "--diff-filter=AMRT", base, head, "--")
+    raw = subprocess.check_output(["git", "diff", "--raw", "-z", "--no-abbrev", "-M",
+                                   "--diff-filter=AMRT", base, head, "--"])
     entries = iter(raw.split(b"\0")[:-1])
     for metadata in entries:
         old_mode, new_mode, old_blob, new_blob, status = metadata[1:].decode("ascii").split()
-        name = next(entries)
-        if status.startswith("R"):
-            name = next(entries)
-        if not name.endswith(b".py") or new_mode not in FILE_MODES:
+        source = next(entries)
+        target = next(entries) if status.startswith("R") else source
+        if new_mode not in FILE_MODES or not target.endswith(b".py"):
             continue
-        path = os.fsdecode(name)
-        # Blob comparisons preserve line numbers across renames.
+        path = os.fsdecode(target)
+        if not source.endswith(b".py"):
+            yield path, None  # Every line enters Python lint scope after the rename.
+            continue
         comparison = (old_blob, new_blob) if old_mode in FILE_MODES else (base, head, "--", path)
-        patch = git("--literal-pathspecs", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
-                    "--text", *comparison)
+        patch = subprocess.check_output(["git", "--literal-pathspecs", "diff", "-U0", "--inter-hunk-context=0",
+                                         "--no-ext-diff", "-M", "--no-color", "--no-textconv", "--text", *comparison])
         lines = set()
         for start, size in HUNK.findall(patch):
             first = int(start)
             lines.update(range(first, first + int(size or b"1")))
-        if lines:
-            yield path, lines
+        yield path, lines
+
+
+def diagnostics(path, lines, *options):
+    result = subprocess.run(["ruff", "check", "--no-cache", "--output-format", "json", *options, "--", path],
+                            stdout=subprocess.PIPE, check=False)
+    if result.returncode not in (0, 1):
+        sys.exit(f"Ruff could not check {path!r} (exit {result.returncode}).")
+    for item in json.loads(result.stdout):
+        location = item["location"]
+        row, end = location["row"], item["end_location"]["row"]
+        if lines is None or not lines.isdisjoint(range(row, end + 1)):
+            yield f"{path!r}:{row}:{location['column']}: {item['code']} {item['message']}"
 
 
 def main():
     base_ref, head_ref = sys.argv[1:]
-    head = commit(head_ref)
-    if not head:
-        sys.exit("The Ruff comparison head is unavailable.")
-    is_pr = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
-    # The merge commit's first parent is the base when the event omits its SHA.
-    base = commit(f"{head}^1" if is_pr and not base_ref else base_ref)
-    if not base:
-        if is_pr:
-            sys.exit("The pull request base commit is unavailable.")
-        print("Push base unavailable. Checking the latest commit only.", flush=True)
-        base = commit(f"{head}^1") or git("hash-object", "-t", "tree", os.devnull).decode("ascii").strip()
+    head = commit(head_ref) or sys.exit("The Ruff comparison head is unavailable.")
+    if os.environ.get("GITHUB_EVENT_NAME") == "push" and base_ref == "0" * 40:
+        main_ref = commit("refs/remotes/origin/main") or commit("refs/heads/main")
+        base_ref = resolve("merge-base", main_ref, head) if main_ref else ""
+        if not base_ref:
+            sys.exit("Cannot determine the new branch base from origin/main or local main.")
+    base = commit(base_ref) or sys.exit(f"The Ruff comparison base commit is unavailable: {base_ref!r}")
 
     failed = False
     for path, lines in changed_lines(base, head):
-        result = subprocess.run(["ruff", "check", "--no-cache", "--output-format", "json", "--", path],
-                                stdout=subprocess.PIPE, check=False)
-        if result.returncode not in (0, 1):
-            sys.exit(f"Ruff could not check {path!r} (exit {result.returncode}).")
-        for diagnostic in json.loads(result.stdout):
-            location = diagnostic["location"]
-            row = location["row"]
-            if row in lines:
-                print(f"{path!r}:{row}:{location['column']}: {diagnostic['code']} {diagnostic['message']}")
-                failed = True
+        messages = set(diagnostics(path, None, "--select", "E9,F63,F7,F82"))
+        if lines is None or lines:
+            messages.update(diagnostics(path, lines, "--extend-select", "I001"))
+        for message in sorted(messages):
+            print(message)
+        failed |= bool(messages)
     return int(failed)
 
 
