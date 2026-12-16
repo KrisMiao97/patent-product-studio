@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "codex/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Ruff
+        run: pip install ruff
+
+      - name: Offline Python tests
+        run: python -B -m unittest discover -s patent-product-studio/tests -p "test_*.py" -v
+
+      - name: JavaScript syntax
+        shell: bash
+        run: |
+          git ls-files -z -- '*.js' '*.cjs' | while IFS= read -r -d '' file; do
+            node --check -- "$file"
+          done
+
+      - name: Python syntax and correctness
+        run: ruff check --select E9,F63,F7,F82 patent-product-studio
+
+      - name: Ruff diagnostics on changed Python lines
+        env:
+          RUFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python -B .github/scripts/check_ruff_incremental.py "$RUFF_BASE" "$GITHUB_SHA"
