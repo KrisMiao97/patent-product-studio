@@ -148,7 +148,10 @@ function resolveFfmpeg(encode=false) {
     } else {
       const names=new Set([...codecNames(result.stdout),...codecNames(result.stderr)]);
       const codec=encode?'libx264':'h264';
-      if (names.has(codec)) return {ok:true,executable,explicit,spawned,reason:null,detail:null};
+      if (names.has(codec)) {
+        if (performance.now()>=deadline) return timedOut(executable);
+        return {ok:true,executable,explicit,spawned,reason:null,detail:null};
+      }
       if (!names.size) probeFailure??=failed(executable,'probe-failed','未能读取 FFmpeg 编解码器列表',spawned);
       else missingCodec??=failed(executable,encode?'missing-libx264':'missing-h264-decoder',
         '未列出 '+codec+(encode?' 编码器':' 解码器'),spawned);

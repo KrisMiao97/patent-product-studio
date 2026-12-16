@@ -524,6 +524,31 @@ test('自动探测有总时限，首项开始前耗尽也返回超时结果',()=
   assert.deepEqual(expired.checked,[]);
 });
 
+test('有效编解码列表在探测到点、逾时或解析跨限时均被拒绝',()=>{
+  for (const [returnedAt,parsedAt] of [[20000,20000],[20001,20001],[19999,20001]]) {
+    let elapsed=19800;
+    let clockReads=0;
+    const runtime=mockRuntime({
+      installed:[darwinFfmpeg],
+      now:()=>clockReads++===0?0:elapsed,
+      probe(executable,args) {
+        assert.equal(elapsed,19800);
+        elapsed=returnedAt;
+        const result=fullProbe(executable,args);
+        return {...result,stderr:{split(separator) {
+          const lines=result.stderr.split(separator);
+          elapsed=parsedAt;
+          return lines;
+        }}};
+      }
+    });
+    assert.deepEqual({...runtime.resolveFfmpeg()},{
+      ok:false,executable:darwinFfmpeg,explicit:false,spawned:false,reason:'probe-failed',detail:'FFmpeg 探测超时'
+    },'进程返回 '+returnedAt+'ms，解析跨至 '+parsedAt+'ms');
+    assert.deepEqual(runtime.calls.map(call=>call.options.timeout),[200]);
+  }
+});
+
 function mockFFmpeg(fixture) {
   const preload=path.join(fixture.root,'mock-ffmpeg.cjs');
   const log=path.join(fixture.root,'ffmpeg-calls.jsonl');
