@@ -509,12 +509,17 @@ async function verify(entryPage, output, options) {
         else {
           const drive=await checkDrive(page,evidence.declarations.specs);
           const relations=await checkAssembly(page,assembly.specs);
-          const issues=[...(drive.issues??[]),...relations.issues];
-          layers.geometry=assembly.specs.length ?
-            {...drive,status:issues.length?'failed':'passed',issues,relations:relations.samples} : drive;
-          if (assembly.specs.length && drive.status==='unverified') {
-            delete layers.geometry.reason;
-            layers.geometry.note='已测声明的装配关系';
+          layers.geometry=drive;
+          if (assembly.specs.length) {
+            const issues=[...(drive.issues??[]),...relations.issues];
+            if (!relations.issues.length && relations.samples.length!==assembly.specs.length)
+              issues.push('声明的装配关系缺少实测样本');
+            layers.geometry={...drive,status:drive.status==='failed' || issues.length?'failed':'passed',
+              issues,relations:relations.samples};
+            if (drive.status==='unverified') {
+              delete layers.geometry.reason;
+              layers.geometry.note=issues.length?'装配关系验收失败':'已测声明的装配关系';
+            }
           }
         }
         const audit=stats.geometryAudit;

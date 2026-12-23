@@ -428,3 +428,106 @@ test('棚拍短片完整编码和解码，非空 shots 通过真实模型边距�
     assert.equal(bad.shots[0].violations,4);
   } finally { await browser.close(); }
 });
+
+test('截图每镜恢复爱乐压动态观察中心，默认单品拒绝非空焦点',async t=>{
+  if (process.env.STUDIO_SLOW_TESTS!=='1') return t.skip('需要 STUDIO_SLOW_TESTS=1 和真实浏览器');
+  const temp=await tempDirectory(t);
+  const aeropress=path.join(temp,'aeropress');
+  execFileSync(python,[path.join(root,'scripts/new_project.py'),aeropress,'--example','aeropress','--keep-index'],{timeout:15000});
+  const single=newStarter(temp);
+  const snapshot=(entry,...args)=>JSON.parse(execFileSync(process.execPath,[
+    path.join(root,'scripts/snapshot.cjs'),entry,...args,'--width','640','--height','480'
+  ],{timeout:45000,stdio:['ignore','pipe','pipe']}));
+  const entry=path.join(aeropress,'index.html');
+  const explode=['--mode','explode','--progress','1'];
+  const individual=snapshot(entry,path.join(temp,'single.png'),...explode);
+  const presets=snapshot(entry,path.join(temp,'presets'),...explode,'--presets','front,iso');
+  const spec=path.join(temp,'snapshot-spec.json');
+  await fs.writeFile(spec,JSON.stringify([
+    {name:'override',mode:'explode',progress:1,targetY:85},{name:'dynamic',mode:'explode',progress:1}
+  ]));
+  const batch=snapshot(entry,'--spec',spec,'--out-dir',path.join(temp,'batch'));
+  assert.equal(batch.shots[0].state.targetY,85);
+  for(const shot of [...individual.shots,...presets.shots,batch.shots[1]])
+    assert.ok(Math.abs(shot.state.targetY-126.8)<1e-6,JSON.stringify(shot.state));
+  assert.throws(()=>snapshot(single.entry,path.join(temp,'focus.png'),'--focus','pivot'),/View does not support: focus/);
+  await fs.writeFile(spec,JSON.stringify([{name:'focus',focus:'pivot'}]));
+  assert.throws(()=>snapshot(single.entry,'--spec',spec,'--out-dir',path.join(temp,'focus')),/View does not support: focus/);
+});
+
+test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜头测量',async t=>{
+  if (process.env.STUDIO_SLOW_TESTS!=='1') return t.skip('需要 STUDIO_SLOW_TESTS=1 和真实浏览器');
+  const fixture=newStarter(await tempDirectory(t));
+  const delimiter=String.fromCharCode(96);
+  const [head,json]=(await fs.readFile(fixture.product,'utf8')).split(delimiter);
+  const product=JSON.parse(json);
+  product.studio={shadowSize:512};
+  product.camera={target:[0,0,0],span:6,yaw:0,pitch:0};
+  product.duration=1;
+  product.chapters=[{...product.chapters[0],yaw:[0,0],shellMode:'hidden'}];
+  await fs.writeFile(fixture.product,[head,JSON.stringify(product),`),
+    build(T){
+      const root=new T.Group();
+      const outer=new T.Mesh(new T.CylinderGeometry(1,1,2,32),new T.MeshStandardMaterial());
+      outer.rotation.y=Math.PI/4;
+      outer.name='rotated-cylinder';
+      outer.userData.part='pin';
+      root.add(outer);
+      const shell=StudioStage.createShellController(T,outer,{initialMode:'hidden'});
+      const rear=new T.Mesh(new T.BoxGeometry(1,1,1),new T.MeshStandardMaterial());
+      rear.position.set(0,0,-2).applyAxisAngle(new T.Vector3(0,1,0),-Math.PI/4);
+      rear.userData.part='fixed';
+      outer.add(rear);
+      return {root,...shell,setShellMode(mode){shell.setShellMode(mode);shell.setShellOpacityScale(1);},
+        pose(mode,progress){
+          shell.setShellOpacityScale(mode==='explode' && progress===1 ? 0 : 1);
+          return {pins:[['外壳内',[0,0,0],'pin',{mesh:'rotated-cylinder'}],
+            ['旋转后外侧',[1.3,0,0],'pin',{mesh:'rotated-cylinder'}],
+            ['内件',[0,0,-2],'fixed']]};
+        }};
+    }
+  };`].join(delimiter));
+  const {browser,detail}=await launchBrowser();
+  assert.ok(browser,detail);
+  try {
+    const page=await browser.newPage({offline:true,viewport:{width:900,height:660}});
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    const url=pathToFileURL(fixture.entry).href;
+    await page.goto(url);
+    await page.waitForFunction(()=>window.productStudio?.inspect);
+    const scene=page.locator('#scene');
+    const box=await scene.boundingBox();
+    const hit=()=>scene.click({position:{x:box.width/2,y:box.height/2}});
+    const selected=()=>page.locator('#parts button.part[aria-pressed="true"]').getAttribute('data-id');
+    const inspect=options=>page.evaluate(options=>productStudio.inspect(options),options);
+    assert.equal((await inspect({shellMode:'solid'})).parts.pin,true);
+    await hit();
+    assert.equal(await selected(),'pin');
+    const hidden=await inspect({shellMode:'hidden',audit:true});
+    assert.equal(hidden.parts.pin,false);
+    assert.equal(hidden.parts.fixed,true);
+    assert.deepEqual(hidden.pins.map(pin=>pin[0]),['旋转后外侧','内件']);
+    assert.ok(hidden.audit.geometryIssues.some(issue=>issue.type==='pinDrift' && issue.label==='旋转后外侧'));
+    await hit();
+    assert.equal(await selected(),'fixed');
+    const zero=await inspect({mode:'explode',progress:1,shellMode:'solid'});
+    assert.equal(zero.shellOpacityScale,0);
+    assert.equal(zero.parts.pin,false);
+    await assert.rejects(inspect({focus:'pivot'}),/模型未提供焦点控制/);
+    const timing={width:768,height:432,fps:2,frameCount:2,duration:1};
+    const shot={id:'inside',from:0,to:1,parts:['fixed'],margin:8};
+    assert.deepEqual((await checkShots(browser,fixture.entry,'single',product.chapters,timing,[shot])).issues,[]);
+    await assert.rejects(checkShots(browser,fixture.entry,'single',product.chapters,timing,[{...shot,parts:['pin']}]),
+      /找到全部关键件/);
+    const previous=await fs.readFile(fixture.entry,'utf8');
+    const html=previous.replace(/<button id="studioShell"[^>]*>[^<]*<\/button>/,'');
+    assert.notEqual(html,previous);
+    await fs.writeFile(fixture.entry,html);
+    await page.reload();
+    await page.waitForFunction(()=>window.productStudio?.inspect);
+    assert.equal(await page.locator('#studioShell').count(),0);
+    assert.equal((await inspect({mode:'work'})).shellMode,'translucent');
+    assert.deepEqual(errors,[]);
+  } finally {await browser.close();}
+});

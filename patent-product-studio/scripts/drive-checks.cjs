@@ -54,6 +54,13 @@ async function checkDrive(page,specs) {
         if (typeof inspect!=='function') throw Error('页面缺少驱动连接测量入口');
         return inspect(spec);
       },spec);
+      const worst=result?.worst;
+      if (result?.sampleCount!==(spec.from===spec.to?1:101) || !worst || typeof worst!=='object' || Array.isArray(worst) ||
+          !Number.isFinite(worst.distance) || worst.distance<0 ||
+          !Number.isFinite(worst.progress) || worst.progress<spec.from || worst.progress>spec.to ||
+          !Number.isInteger(worst.end) || worst.end<1 || worst.end>spec.ends.length) {
+        throw Error('驱动测量缺少规定样本或有效的最差端点数据');
+      }
       const record={fact:spec.fact,mode:spec.mode,from:spec.from,to:spec.to,tolerance:spec.tolerance,...result};
       samples.push(record);
       if (result.worst.distance>spec.tolerance) {

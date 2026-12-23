@@ -31,6 +31,12 @@ async function observeRenderer(page) {
       }
     });
     window.measureStudioComposition=parts=>{
+      // Previously generated pages do not carry the shared material helper.
+      const drawable=window.studioMaterialDrawable??(object=>{
+        const material=object.material;
+        return material===undefined || (Array.isArray(material)?material:[material]).some(item=>
+          item && item.visible!==false && (!item.transparent || item.opacity>0));
+      });
       const matches=[];
       for (const [canvas,{scene,camera}] of renders) {
         const rect=canvas.getBoundingClientRect();
@@ -38,9 +44,9 @@ async function observeRenderer(page) {
         const viewProjection=new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
         const bounds=Object.fromEntries(parts.map(id=>[id,[Infinity,Infinity,-Infinity,-Infinity]]));
         function measure(object,id) {
-          if (!object.visible || !camera.layers.test(object.layers)) return;
+          if (object.visible!==true) return;
           id=object.userData.part || id;
-          if (object.isMesh && bounds[id]) {
+          if (object.isMesh && Object.hasOwn(bounds,id) && camera.layers.test(object.layers) && drawable(object)) {
             if (object.isInstancedMesh) throw Error('实例化关键件需提供非实例的拍摄检查对象：'+id);
             const transform=new THREE.Matrix4().multiplyMatrices(viewProjection,object.matrixWorld);
             const position=object.geometry.getAttribute('position');

@@ -50,7 +50,11 @@ body.studio-clean #scene{inset:0}
   .starter .bar{gap:8px;white-space:nowrap}
   .starter .bar-sub{overflow:hidden;text-overflow:ellipsis;padding-inline-start:8px}
   .starter .identity,.starter .sourcebtn{flex:none}
+}
+@media(max-width:760px){
   .starter .viewtools{max-width:calc(100% - 16px);bottom:42px}
+  .starter .viewtools button:not(#studioShell){flex:none}
+  .starter #studioShell{min-width:0;overflow:hidden;text-overflow:ellipsis}
   .starter .stageFoot,.starter .readStudy{bottom:8px}
   .starter #evidenceLink{flex:none}
 }

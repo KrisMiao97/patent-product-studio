@@ -223,10 +223,10 @@ async function inspect(page, options, initial, snapshot, audit) {
       const {mode, progress, yaw, pitch, zoom, section} = initial;
       const supported = Object.fromEntries(['shellMode','targetZ','focus'].filter(key=>Object.hasOwn(initial,key))
         .map(key=>[key,initial[key]]));
-      window.productStudio.inspect({mode, progress, yaw, pitch, zoom, section, targetY:initial.targetY??null,
+      window.productStudio.inspect({mode, progress, yaw, pitch, zoom, section, targetY:null,
         isolate:initial.isolate??[],hide:initial.hide??[],clean:initial.clean??false,...supported});
     }
-    const state = window.productStudio.inspect(options);
+    const state = window.productStudio.inspect(paired?options:{targetY:null,...options});
     if (!audit) return {state};
     try {
       const audited=window.productStudio.audit();

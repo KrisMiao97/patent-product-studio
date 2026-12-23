@@ -67,6 +67,45 @@ function assemblySpecs(product,{final=false,strict=final}={}) {
   return {specs,issues};
 }
 
+function validAssemblyResult(spec,result) {
+  if (result?.sampleCount!==(spec.from===spec.to?1:101)) return false;
+  function validPose(pose) {
+    if (typeof pose?.ok!=='boolean') return false;
+    if (spec.type==='end-face-contact') {
+      return Number.isFinite(pose.gap) && typeof pose.projectedContact==='boolean' &&
+        pose.ok===(pose.projectedContact && Math.abs(pose.gap)<=spec.tolerance);
+    }
+    if (!pose.ok && !text(pose.issue)) return false;
+    if (spec.type==='axial-exit') {
+      return [pose.overlap,pose.remaining,pose.movedSideways].every(Number.isFinite) &&
+        pose.movedSideways>=0 && (Number.isFinite(pose.clearance) || pose.clearance===null && (!pose.ok || pose.overlap<=0));
+    }
+    if (spec.type==='radial-ribs') {
+      return Array.isArray(pose.centerCounts) && pose.centerCounts.length===spec.centers.length &&
+        pose.centerCounts.every(count=>Number.isInteger(count) && count>=0) &&
+        (pose.ok ? pose.centerCounts.every(count=>count>=spec.minRibsPerCenter) :
+          text(pose.code) && (pose.code!=='ribDirection' || Number.isFinite(pose.angle) &&
+            pose.angle>=0 && pose.angle<=90 && Number.isInteger(pose.center) &&
+            pose.center>=1 && pose.center<=spec.centers.length));
+    }
+    return false;
+  }
+  const {firstFailure,last}=result;
+  if (!validPose(last)) return false;
+  if (firstFailure===null) {
+    if (!last.ok) return false;
+  } else if (!validPose(firstFailure) || firstFailure.ok || !Number.isFinite(firstFailure.progress) ||
+    firstFailure.progress<spec.from || firstFailure.progress>spec.to+Number.EPSILON) return false;
+  if (spec.type==='end-face-contact') {
+    return Number.isFinite(result.worstGap) &&
+      result.worstGap>=Math.max(Math.abs(last.gap),Math.abs(firstFailure?.gap??0));
+  }
+  if (spec.type==='axial-exit') {
+    return Number.isFinite(result.minClearance) || result.minClearance===null && firstFailure!==null;
+  }
+  return true;
+}
+
 async function checkAssembly(page,specs) {
   const issues=[],samples=[];
   for (const spec of specs) {
@@ -76,6 +115,7 @@ async function checkAssembly(page,specs) {
         if (typeof inspect!=='function') throw Error('网页缺少装配测量接口');
         return inspect(spec);
       },spec);
+      if (!validAssemblyResult(spec,result)) throw Error('装配测量缺少规定样本或有效的末态、最差值及失败记录');
       samples.push({id:spec.id,type:spec.type,...result});
       if (result.firstFailure) issues.push(spec.id+' 在 '+result.firstFailure.progress+'：'+
         (result.firstFailure.issue??(result.firstFailure.projectedContact?'端面轴向间隙超容差':'端面投影未接触')));
@@ -195,7 +235,8 @@ async function auditKeyframes(page,product,{final=false}={}) {
         samples.push({mode,progress,coverage:result.coverage,geometryIssues:result.geometryIssues,
           intersections:result.intersections,boundedExemptionRatio:result.boundedExemptionRatio});
         for (const finding of result.geometryIssues??[]) {
-          if (finding.severity==='error' || finding.type==='nonFinite' || finding.type==='falseCavity')
+          if (finding.severity==='error' || finding.type==='nonFinite' || finding.type==='falseCavity' ||
+            final && finding.type==='pinUnbound')
             issues.push({mode,progress,...finding});
         }
         for (const hit of result.intersections??[]) {

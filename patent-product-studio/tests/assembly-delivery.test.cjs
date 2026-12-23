@@ -4,6 +4,7 @@ const vm=require('node:vm');
 const test=require('node:test');
 const T=require('../templates/shared/lib/three.min.js');
 const {assemblySpecs,auditKeyframes,checkAssembly,deliveryDecision,validVisualReview}=require('../scripts/assembly-delivery.cjs');
+const {checkDrive}=require('../scripts/drive-checks.cjs');
 
 const context={window:{}};
 vm.runInNewContext(fs.readFileSync(require.resolve('../templates/shared/assembly-checks.js'),'utf8'),context);
@@ -132,6 +133,43 @@ test('几何分镜沿用旧页面诊断，新入口的缺测和外壳穿模严�
   assert.equal(tested.issues[0].type,'intersection');
   assert.equal(tested.issues[1].type,'samplingFailed');
   assert.equal(tested.coverage,'unverified');
+});
+
+test('装配与驱动验收要求规定样本数和完整的有限度量',async ()=>{
+  const response=result=>({evaluate:async()=>result});
+  const last={ok:true,gap:0,projectedContact:true};
+  const contact={sampleCount:101,firstFailure:null,last,worstGap:0};
+  for(const invalid of [{},{last,firstFailure:null,worstGap:0},{...contact,worstGap:NaN},
+    {...contact,last:{...last,gap:NaN}},{...contact,firstFailure:{}},{...contact,firstFailure:undefined},
+    {...contact,last:{ok:false,gap:2,projectedContact:true}}]){
+    const result=await checkAssembly(response(invalid),[spec]);
+    assert.equal(result.samples.length,0);
+    assert.match(result.issues[0],/装配测量缺少/);
+  }
+  assert.equal((await checkAssembly(response(contact),[spec])).issues.length,0);
+  const axial={...spec,type:'axial-exit'};
+  const exit={sampleCount:101,firstFailure:null,minClearance:.1,
+    last:{ok:true,overlap:-1,remaining:-1,clearance:null,movedSideways:0}};
+  assert.equal((await checkAssembly(response(exit),[axial])).issues.length,0);
+  assert.match((await checkAssembly(response({...exit,minClearance:null}),[axial])).issues[0],/缺少/);
+  const ribs={...spec,to:0,type:'radial-ribs',centers:[[0,0]],minRibsPerCenter:1};
+  const ribResult={sampleCount:1,firstFailure:null,last:{ok:true,centerCounts:[1]}};
+  assert.equal((await checkAssembly(response(ribResult),[ribs])).issues.length,0);
+  assert.match((await checkAssembly(response({...ribResult,last:{ok:true,centerCounts:[NaN]}}),[ribs])).issues[0],/缺少/);
+  const drive={fact:'fact.drive',mode:'work',from:0,to:1,tolerance:.01,ends:[{},{}]};
+  const worst={distance:0,progress:.5,end:2};
+  for(const invalid of [{},{worst:{}},{worst},{sampleCount:1,worst},
+    ...[{distance:NaN},{distance:-1},{progress:1.1},{progress:Infinity},{end:3},{end:1.5}]
+      .map(override=>({sampleCount:101,worst:{...worst,...override}}))]){
+    const result=await checkDrive(response(invalid),[drive]);
+    assert.equal(result.status,'failed');
+    assert.equal(result.samples.length,0);
+    assert.match(result.issues[0],/驱动测量缺少/);
+  }
+  assert.equal((await checkDrive(response({sampleCount:101,worst}),[drive])).status,'passed');
+  assert.equal((await checkDrive(response({sampleCount:1,worst:{...worst,progress:.5}}),[
+    {...drive,from:.5,to:.5}
+  ])).status,'passed');
 });
 
 test('滑块在工作进度 0.5 丢失部件归属时，普通诊断警告、最终验收失败',()=>{

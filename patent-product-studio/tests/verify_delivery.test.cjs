@@ -295,7 +295,7 @@ function shellFixture(t) {
   const [head,json,build]=fs.readFileSync(productPath,'utf8').split(delimiter);
   const value=JSON.parse(json);
   value.studio={shadowSize:512};
-  value.shellLabels={solid:'外壳：完整'};
+  value.shellLabels={solid:'外壳：完整',hidden:'外壳：隐藏（用于核对内部组件、轴套结构与装配关系）'};
   value.parts.forEach((part,index)=>{part.group=['结构','机构','结构'][index];});
   const study=value.studies[0];
   value.studies=[
@@ -310,11 +310,15 @@ function shellFixture(t) {
     const unbound=['无归属',[0,9,0]], wrong=['错归属',[0,9,0],'no-such-part'];
     const drift=['偏离外壳',[80,9,0],'pin'];
     const clearRod=rod.material.clone();clearRod.transparent=true;clearRod.opacity=0;
-    return {root,...shell,setFocus(id){window.fixtureFocus=id;},pose`)
+    return {root,...shell,setFocus(id){window.fixtureFocus=id;},
+    setShellMode(id){shell.setShellMode(id);if(window.fixtureCustomShell)groups.pin.visible=id!=='hidden';},pose`)
     .replace('      root.updateMatrixWorld(true);',`
       shell.setShellOpacityScale(mode==='explode' && progress>.7 ? 0 : 1);
       groups.pin.visible=!(window.fixtureHideShell && mode==='whole');
-      rod.material=window.fixtureZeroDriver ? clearRod : pinMat;
+      groups.moving.visible=!(window.fixtureHideJoint && mode==='work' && Math.abs(progress-.37)<1e-10);
+      rod.material=window.fixtureZeroDriver ? clearRod : window.fixtureNoGroup ? [clearRod,pinMat] : pinMat;
+      rod.geometry.setDrawRange(window.fixtureBadRange?9999:0,window.fixtureNoGroup?6:Infinity);
+      rod.geometry.getIndex().setX(0,window.fixtureBadIndex?9999:0);
       root.updateMatrixWorld(true);`)
     .replace('return {pins:[markers[mode]()]};',`return {pins:[markers[mode==='whole'?'explode':mode](),
       ...(window.fixtureBadPins?[unbound,wrong,drift]:[])]};`);
@@ -355,15 +359,42 @@ test('三态外壳、分层观察、异步导片和防漏测共享同一视图�
     assert.equal(await page.locator('#parts button.part[aria-pressed="true"]').getAttribute('data-id'),'pin');
     assert.deepEqual(await page.locator('.studyTierLabel').allTextContents(),['结构','装配','结构']);
     assert.deepEqual(await page.locator('.partTierLabel').allTextContents(),['结构','机构','结构']);
-    const overlaps=await page.evaluate(()=>{
+    const overlaps=()=>page.evaluate(()=>{
       const box=id=>document.getElementById(id).getBoundingClientRect();
       const overlaps=(a,b)=>a.left<b.right && a.right>b.left && a.top<b.bottom && a.bottom>b.top;
       return ['studioShell','studioSection'].some(id=>overlaps(box(id),box('evidenceLink')) ||
         overlaps(box(id),document.querySelector('.readStudy').getBoundingClientRect()));
     });
-    assert.equal(overlaps,false);
+    assert.equal(await overlaps(),false);
     await study.nth(2).click();
     assert.equal((await state()).shellMode,'hidden');
+    await page.setViewportSize({width:667,height:430});
+    assert.equal(await overlaps(),false);
+    const narrow=await page.evaluate(()=>{
+      const panel=document.querySelector('.viewport').getBoundingClientRect();
+      const tools=document.querySelector('.viewtools').getBoundingClientRect();
+      return tools.left>=panel.left && tools.right<=panel.right && document.getElementById('studioShell').scrollWidth>
+        document.getElementById('studioShell').clientWidth;
+    });
+    assert.equal(narrow,true);
+    const transitions=await page.evaluate(()=>{
+      const api=productStudio;
+      api.inspect({mode:'whole',shellMode:'solid'});
+      const work=api.inspect({mode:'work'});
+      api.sampleAudit({mode:'whole',progress:0});
+      const remembered=api.captureState().preWorkShellMode;
+      api.inspect({shellMode:'hidden',isolate:['moving'],hide:['fixed'],clean:true});
+      const whole=api.inspect({mode:'whole'});
+      const explicit=api.inspect({mode:'work',shellMode:'hidden'});
+      const restored=api.inspect({mode:'explode'}).shellMode;
+      window.fixtureCustomShell=true;
+      const reapplied=api.inspect({mode:'whole',shellMode:'hidden'}).parts.pin;
+      window.fixtureCustomShell=false;
+      return {work:work.shellMode,remembered,whole:whole.shellMode,explicit:explicit.shellMode,restored,reapplied,
+        isolate:whole.isolate,hide:whole.hide,clean:whole.clean};
+    });
+    assert.deepEqual(transitions,{work:'translucent',remembered:'solid',whole:'solid',explicit:'hidden',
+      restored:'solid',reapplied:false,isolate:[],hide:[],clean:false});
     const sampled=await page.evaluate(drive=>{
       const api=productStudio;
       window.fixtureBadPins=true;
@@ -387,8 +418,14 @@ test('三态外壳、分层观察、异步导片和防漏测共享同一视图�
       }));
       window.fixtureZeroDriver=false;
       const blanket=trySample(()=>api.sampleAudit({mode:'whole',progress:0},{allowedContacts:[['pin','moving']]}));
+      const invalid={};
+      for(const flag of ['fixtureBadRange','fixtureNoGroup','fixtureBadIndex','fixtureHideJoint']){
+        window[flag]=true;
+        invalid[flag]=trySample(()=>api.inspectDriveConnection(drive));
+        window[flag]=false;
+      }
       return {hidden,sample:{shell:solid.shellMode,opacity:solid.shellOpacityScale,visible:solid.parts.pin},
-        before,after:api.captureState(),driveResult,noShell,noDrive,noAssembly,blanket,focus:window.fixtureFocus};
+        before,after:api.captureState(),driveResult,noShell,noDrive,noAssembly,blanket,invalid,focus:window.fixtureFocus};
     },fixture.value.driveConnections[0]);
     assert.deepEqual(sampled.hidden.pins.map(pin=>pin[0]),['无归属','错归属','偏离外壳']);
     assert.ok(sampled.hidden.audit.geometryIssues.some(issue=>issue.type==='pinUnbound'));
@@ -400,17 +437,40 @@ test('三态外壳、分层观察、异步导片和防漏测共享同一视图�
     assert.match(sampled.noDrive,/驱动件不可见或不透明网格缺失/);
     assert.match(sampled.noAssembly,/装配目标未以不透明网格/);
     assert.match(sampled.blanket,/须限定最大重叠深度/);
+    for(const flag of ['fixtureBadRange','fixtureNoGroup','fixtureBadIndex'])
+      assert.match(sampled.invalid[flag],/驱动件不可见或不透明网格缺失/);
+    assert.match(sampled.invalid.fixtureHideJoint,/铰点或所属对象不可见.*test-flap/);
     assert.deepEqual(sampled.before,sampled.after);
     assert.equal(sampled.focus,'anchor');
     const filmed=await page.evaluate(async()=>{
       const api=productStudio;
+      let finishDecoding;
+      const decode=Image.prototype.decode;
+      Image.prototype.decode=function(){
+        return new Promise((resolve,reject)=>{finishDecoding=()=>decode.call(this).then(resolve,reject);});
+      };
+      const overriddenByInspect=api.renderAt(3.5);
+      api.inspect({mode:'whole',shellMode:'solid',targetZ:23});
+      const overriddenByButton=api.renderAt(3.6);
+      document.getElementById('studioShell').click();
+      const afterButton=api.captureState().shellMode;
+      const overriddenByRestore=api.renderAt(3.7);
+      const restore={...api.captureState(),targetZ:24,shellMode:'translucent'};
+      api.restoreState(restore);
+      finishDecoding();
+      const outdated=await Promise.all([overriddenByInspect,overriddenByButton,overriddenByRestore]);
+      Image.prototype.decode=decode;
+      const restored=api.captureState();
       const pending=api.renderAt(3.5);
       await api.renderAt(.5);
       await pending;
       const latest=api.captureState();
       await api.renderAt(3.5);
-      return {latest,plate:api.captureState()};
+      return {latest,plate:api.captureState(),outdated,afterButton,restored};
     });
+    assert.deepEqual(filmed.outdated,[undefined,undefined,undefined]);
+    assert.equal(filmed.afterButton,'hidden');
+    assert.deepEqual([filmed.restored.targetZ,filmed.restored.shellMode],[24,'translucent']);
     assert.deepEqual([filmed.latest.shellMode,filmed.latest.shellOpacityScale,filmed.latest.targetZ,filmed.latest.focus],
       ['solid',1,9,'shell']);
     assert.deepEqual([filmed.plate.shellMode,filmed.plate.shellOpacityScale,filmed.plate.focus],['translucent',1,'joint']);
@@ -447,6 +507,50 @@ test('严格验收拦截默认隐藏外壳的穿模和交互产生的配置变�
   assert.equal(result.stats.layers.web.status,'passed',result.stderr);
   assert.ok(result.stats.geometryAudit.issues.some(issue=>issue.type==='intersection' && issue.parts.includes('pin')));
   assert.match(result.stats.layers.evidence.issues.join('\n'),/执行观察点与采样后/);
+});
+
+test('复用标注数组在回滚前保存，最终验收仍能定位原理中点缺失归属',t=>{
+  if (!slowTests) return t.skip('需要 STUDIO_SLOW_TESTS=1 和真实浏览器');
+  const fixture=shellFixture(t);
+  fs.appendFileSync(fixture.productPath,`
+    {
+      const build=PRODUCT.build;
+      PRODUCT.build=function(T){
+        const result=build.call(this,T), reusable=[['',[0,0,0],null,{}]];
+        return {...result,pose(mode,progress,camera){
+          const [[label,point,id,options]]=result.pose(mode,progress,camera).pins;
+          const pin=reusable[0];
+          pin[0]=label;
+          for(let axis=0;axis<3;axis++)pin[1][axis]=point[axis];
+          pin[2]=mode==='work' && progress===.5 ? undefined : id;
+          pin[3].mesh=options?.mesh;
+          return {pins:reusable};
+        }};
+      };
+    }
+  `);
+  const ordinary=verifyFixture(fixture,'pin-warning',['--web-only']);
+  assert.equal(ordinary.code,0,ordinary.stderr);
+  assert.equal(ordinary.stats.layers.geometry.status,'passed');
+  assert.deepEqual(ordinary.stats.pinIssues.map(({type,mode,progress,severity})=>[type,mode,progress,severity]),
+    [['pinUnbound','work',.5,'warning']]);
+  const final=verifyFixture(fixture,'pin-final',['--final','--web-only']);
+  assert.equal(final.code,2,final.stderr);
+  assert.equal(final.stats.layers.geometry.status,'failed');
+  assert.deepEqual(final.stats.pinIssues.map(({type,mode,progress,severity})=>[type,mode,progress,severity]),
+    [['pinUnbound','work',.5,'error']]);
+  assert.ok(final.stats.geometryAudit.issues.some(issue=>issue.type==='pinUnbound' && issue.progress===.5));
+});
+
+test('浏览器驱动接口返回缺测结构时几何层失败',t=>{
+  if (!slowTests) return t.skip('需要 STUDIO_SLOW_TESTS=1 和真实浏览器');
+  const fixture=deliveryFixture(t);
+  fs.appendFileSync(path.join(fixture.directory,'viewer.js'),'\nproductStudio.inspectDriveConnection=()=>({worst:{}});\n');
+  const result=verifyFixture(fixture,'drive-missing',['--web-only']);
+  assert.equal(result.code,2,result.stderr);
+  assert.equal(result.stats.layers.web.status,'passed');
+  assert.equal(result.stats.layers.geometry.status,'failed');
+  assert.match(result.stats.layers.geometry.issues[0],/驱动测量缺少/);
 });
 
 test('旧页面只有 renderAt 接口时仍能给出兼容诊断',t=>{

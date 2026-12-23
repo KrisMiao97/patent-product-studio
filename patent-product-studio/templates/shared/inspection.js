@@ -15,6 +15,14 @@ window.studioAxes = function (camera) {
   return [0,4,8].map(i => [view[i], -view[i+1]]);
 };
 
+window.studioMaterialDrawable = function (object, materialIndex) {
+  const material = object.material;
+  if (material === undefined) return true;
+  const visible = item => item && item.visible !== false && (!item.transparent || item.opacity > 0);
+  if (!Array.isArray(material)) return Boolean(visible(material));
+  return materialIndex === undefined ? material.some(visible) : Boolean(visible(material[materialIndex]));
+};
+
 window.studioPartFilter = function (root) {
   let isolate = new Set(), hide = new Set();
   const overridden = new Map();
@@ -48,9 +56,9 @@ window.studioPartFilter = function (root) {
       visit(root, null, false, (object, part) => {
         if (!part) return;
         parts[part] ??= false;
-        if (!drawable(object)) return;
+        if (!drawable(object) || !window.studioMaterialDrawable(object)) return;
         for (let ancestor = object; ancestor; ancestor = ancestor.parent) {
-          if (!ancestor.visible) return;
+          if (ancestor.visible !== true) return;
         }
         parts[part] = true;
       });
