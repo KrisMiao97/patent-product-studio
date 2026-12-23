@@ -3,9 +3,12 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const os=require('node:os');
 const path=require('node:path');
+const vm=require('node:vm');
 const {execFileSync}=require('node:child_process');
 const {pathToFileURL,fileURLToPath}=require('node:url');
-const {launchBrowser}=require('../scripts/runtime-tools.cjs');
+const {launchBrowser,resolveFfmpeg}=require('../scripts/runtime-tools.cjs');
+const {checkShots}=require('../scripts/shot-checks.cjs');
+const {parse,checkCapabilities}=require('../scripts/snapshot.cjs');
 const {parseRegistry,updateRegistry}=require('../scripts/film-index.cjs');
 
 const root=path.resolve(__dirname,'..');
@@ -80,6 +83,10 @@ async function browserChecks(temp) {
         } else {
           await page.locator('[data-mode="explode"]').click();
           assert.equal(await page.locator('[data-mode="explode"]').getAttribute('aria-pressed'),'true');
+          if (example==='aeropress') {
+            assert.equal(await page.locator('#parts.partsTiered, #study.studyTiered').count(),0);
+            assert.equal(await page.locator('#parts').evaluate(el=>getComputedStyle(el).flexDirection),'row');
+          }
           if (example==='starter') {
             const evidence=await page.locator('#evidenceLink').evaluate(link=>link.href);
             await page.goto(evidence);
@@ -228,4 +235,196 @@ test('单品与双栏保留离线渲染及影片入口的静态骨架',async ()=
 test('真实浏览器验证四种模板的交互、影片分镜渲染、几何和验收',async t=>{
   if (process.env.STUDIO_SLOW_TESTS!=='1') return t.skip('需要 STUDIO_SLOW_TESTS=1 和真实浏览器');
   await browserChecks(await tempDirectory(t));
+});
+
+test('新脚手架显式启用棚拍，截图参数和单品能力按字段校验',async t=>{
+  const html=await readDocument('templates/starter/index.html');
+  const product=await readDocument('templates/starter/product.js');
+  const json=product.split(String.fromCharCode(96))[1];
+  assert.equal(JSON.parse(json).studio,true);
+  assert.match(product,/,\n  build\(T\)\{/);
+  assert.match(html,/studio-stage\.js"><\/script><script src="product\.js"/);
+  assert.doesNotMatch(await readDocument('templates/starter/evidence.html'),/studio-stage/);
+  const args=['studio.html','view.png'];
+  const options={shellMode:'solid',targetZ:-4.5,focus:'pivot'};
+  assert.deepEqual((await parse([...args,'--shell-mode','solid','--target-z','-4.5','--focus','pivot'])).options,options);
+  for(const [flag,value] of [['shell-mode','open'],['target-z','Infinity'],['focus',' ']]){
+    await assert.rejects(parse([...args,'--'+flag,value]),/Invalid value/);
+  }
+  assert.doesNotThrow(()=>checkCapabilities(options,{mode:'whole',...options}));
+  assert.throws(()=>checkCapabilities(options,{comparison:'example'}),/targetZ.*focus/);
+  assert.throws(()=>checkCapabilities(options,{mode:'whole',targetZ:0,focus:null}),/shellMode/);
+  assert.throws(()=>checkCapabilities({focus:'pivot'},{mode:'whole'}),/focus/);
+  const temp=await tempDirectory(t), spec=path.join(temp,'shots.json');
+  const read=()=>parse(['studio.html','--spec',spec,'--out-dir',temp]);
+  await fs.writeFile(spec,JSON.stringify([{name:'one',...options}]));
+  assert.deepEqual((await read()).shots[0].options,options);
+  await fs.writeFile(spec,JSON.stringify([{name:'one',targetZ:'4.5'}]));
+  await assert.rejects(read(),/Invalid value for targetZ/);
+});
+
+test('观察点只按连续段分组，索引与旧平铺逻辑一致',async ()=>{
+  const element=tag=>({tag,children:[],attributes:{},setAttribute(key,value){this.attributes[key]=value;},
+    classList:{add(token){this.token=token;}}, append(...nodes){this.children.push(...nodes);},
+    replaceChildren(){this.children=[];}});
+  const context={window:{},document:{createElement:element,querySelector:()=>null},matchMedia:()=>({matches:false})};
+  vm.runInNewContext(await readDocument('templates/shared/study.js'),context);
+  const studies=['结构','拆解','结构',''].map((tier,id)=>({tier,id,label:'问题 '+id,title:'观察 '+id,status:'示意'}));
+  const host=element('section'), visits=[];
+  context.window.mountStudies(host,studies,item=>visits.push(item.id));
+  assert.equal(host.classList.token,'studyTiered');
+  const sections=host.children[1].children;
+  assert.deepEqual(sections.map(section=>section.attributes['aria-label']),['结构','拆解','结构','其他观察问题']);
+  const buttons=sections.map(section=>section.children[1]);
+  buttons.forEach(b=>b.onclick());
+  assert.deepEqual(visits,[0,1,2,3]);
+  assert.equal(buttons[3].attributes['aria-pressed'],'true');
+  assert.equal(host.children[2].children[0].textContent,'示意');
+  const legacy=element('section');
+  context.window.mountStudies(legacy,[{label:'旧问题',title:'旧标题'}],()=>{});
+  assert.equal(legacy.classList.token,undefined);
+  assert.equal(legacy.children[1].children[0].tag,'button');
+  assert.equal(legacy.children[1].attributes['aria-label'],'选择观察问题');
+});
+
+function newStarter(temp) {
+  const directory=path.join(temp,'studio');
+  execFileSync(python,[path.join(root,'scripts/new_project.py'),directory,'--keep-index'],{timeout:15000});
+  return {directory,entry:path.join(directory,'index.html'),product:path.join(directory,'product.js')};
+}
+
+async function modelPixels(page) {
+  const png=await page.locator('#scene').screenshot();
+  return page.evaluate(async data=>{
+    const image=new Image();
+    image.src='data:image/png;base64,'+data;
+    await image.decode();
+    const canvas=document.createElement('canvas');
+    canvas.width=48;canvas.height=48;
+    const ctx=canvas.getContext('2d');
+    ctx.drawImage(image,0,0,48,48);
+    const bytes=ctx.getImageData(0,0,48,48).data;
+    let dark=0,lit=0;
+    for(let i=0;i<bytes.length;i+=4){
+      if(bytes[i]+bytes[i+1]+bytes[i+2]<465)dark++;
+      if(bytes[i]+bytes[i+1]+bytes[i+2]>36)lit++;
+    }
+    return {dark,lit};
+  },png.toString('base64'));
+}
+
+test('离线棚拍显示真实几何，PMREM 两类失败均恢复干净渲染器',async t=>{
+  if (process.env.STUDIO_SLOW_TESTS!=='1') return t.skip('需要 STUDIO_SLOW_TESTS=1 和真实浏览器');
+  const fixture=newStarter(await tempDirectory(t));
+  const {browser,detail}=await launchBrowser();
+  assert.ok(browser,detail);
+  try {
+    const entry=pathToFileURL(fixture.entry).href;
+    const stock=await fs.readFile(fixture.product,'utf8');
+    let studioAudit;
+    for (const failure of [null,'throw','shader','legacy','disabled','disabled-object']){
+      const studio=failure==='legacy'?'':failure==='disabled'?'"studio": false,':
+        failure==='disabled-object'?'"studio": {"enabled":false},':'"studio": true,';
+      await fs.writeFile(fixture.product,stock.replace('"studio": true,',studio));
+      const page=await browser.newPage({offline:true,viewport:{width:960,height:640}});
+      try {
+        const errors=[];
+        page.on('pageerror',error=>errors.push(error.message));
+        if(failure==='throw'||failure==='shader')await page.addInitScript(kind=>{
+          Object.defineProperty(window,'THREE',{configurable:true,set(T){
+            Object.defineProperty(window,'THREE',{value:T,writable:true,configurable:true});
+            let generator;
+            Object.defineProperty(T,'PMREMGenerator',{configurable:true,get:()=>generator,set(Original){
+              generator=Original;
+              const original=Original.prototype.fromScene;
+              Original.prototype.fromScene=function(...args){
+                const renderer=this._renderer, target=new T.WebGLRenderTarget(2,2);
+                const cleanup=renderer.dispose;
+                const saved=[renderer.toneMapping,renderer.toneMappingExposure,renderer.autoClear];
+                renderer.dispose=function(){
+                  window.restored=renderer.getRenderTarget()===null &&
+                    renderer.getActiveCubeFace()===0 && renderer.getActiveMipmapLevel()===0 &&
+                    [renderer.toneMapping,renderer.toneMappingExposure,renderer.autoClear].every((item,i)=>item===saved[i]);
+                  target.dispose();
+                  cleanup.call(this);
+                };
+                if(kind==='shader'){
+                  renderer.debug.onShaderError();
+                  return original.apply(this,args);
+                }
+                renderer.setRenderTarget(target);
+                renderer.toneMapping=T.ACESFilmicToneMapping;
+                renderer.toneMappingExposure=.1;
+                renderer.autoClear=false;
+                throw Error('synthetic PMREM failure');
+              };
+            }});
+          }});
+        },failure);
+        await page.goto(entry);
+        await page.waitForFunction(()=>window.productStudio?.inspect||window.productStudioError,null,{timeout:10000})
+          .catch(error=>{throw Error(String(failure)+' '+errors.join(' · ')+' '+error.message);});
+        const state=await page.evaluate(()=>{
+          if(window.productStudioError)throw Error(window.productStudioError);
+          const state=productStudio.inspect({audit:true});
+          return {path:state.renderPath,audit:state.audit,restored:window.restored};
+        });
+        const expected=failure===null?'studio':['throw','shader'].includes(failure)?'fallback':'legacy';
+        assert.equal(state.path,expected);
+        if(expected==='fallback')assert.equal(state.restored,true);
+        assert.equal(state.audit.boundedExemptionPairs,3);
+        assert.deepEqual(state.audit.intersections,[]);
+        assert.ok(!state.audit.geometryIssues.some(issue=>issue.type==='zeroVolume'||issue.severity==='error'));
+        const {meshCount,partCount,geometryIssues}=state.audit;
+        if(failure===null)studioAudit={meshCount,partCount,geometryIssues};
+        else assert.deepEqual({meshCount,partCount,geometryIssues},studioAudit);
+        assert.equal(await page.locator('#studioShell').isHidden(),true);
+        const {dark,lit}=await modelPixels(page);
+        assert.ok(dark>12 && lit>2100,JSON.stringify({failure,dark,lit}));
+        assert.deepEqual(errors,[]);
+      } finally { await page.close(); }
+    }
+  } finally { await browser.close(); }
+});
+
+test('棚拍短片完整编码和解码，非空 shots 通过真实模型边距并拦截越界',async t=>{
+  if (process.env.STUDIO_SLOW_TESTS!=='1') return t.skip('需要 STUDIO_SLOW_TESTS=1、真实浏览器与完整版 FFmpeg');
+  const temp=await tempDirectory(t), fixture=newStarter(temp);
+  const delimiter=String.fromCharCode(96);
+  const [head,declaration,build]= (await fs.readFile(fixture.product,'utf8')).split(delimiter);
+  const product=JSON.parse(declaration);
+  product.duration=1;
+  product.chapters=product.chapters.slice(0,1);
+  const shot={id:'hinge',from:0,to:1,parts:['fixed','moving','pin'],margin:8,checkpoints:[.5]};
+  await fs.writeFile(fixture.product,[head,JSON.stringify(product),build].join(delimiter));
+  const manifestFile=path.join(fixture.directory,'delivery.json');
+  const manifest=JSON.parse(await fs.readFile(manifestFile,'utf8'));
+  await fs.writeFile(manifestFile,JSON.stringify({...manifest,shots:[shot]}));
+  const movie=path.join(fixture.directory,'棚拍.mp4');
+  const width=768,height=432,fps=4;
+  const clip=JSON.parse(execFileSync(process.execPath,[path.join(root,'scripts/render.cjs'),fixture.entry,movie,
+    '--width',String(width),'--height',String(height),'--fps',String(fps)],{timeout:70000}));
+  assert.deepEqual([clip.frames,clip.width,clip.height,clip.duration],[4,width,height,1]);
+  const ffmpeg=resolveFfmpeg(false);
+  assert.ok(ffmpeg.ok,ffmpeg.detail);
+  const frames=execFileSync(ffmpeg.executable,['-v','error','-i',movie,'-an','-vf','crop=350:432:330:0,scale=32:18',
+    '-pix_fmt','gray','-f','rawvideo','-'],{timeout:20000});
+  assert.equal(frames.length,32*18*clip.frames);
+  for(let offset=0;offset<frames.length;offset+=32*18){
+    const pixels=frames.subarray(offset,offset+32*18);
+    assert.ok(pixels.some(value=>value>160) && pixels.some(value=>value<140));
+  }
+  const {browser,detail}=await launchBrowser();
+  assert.ok(browser,detail);
+  try {
+    const timing={...clip,frameCount:clip.frames};
+    const checked=await checkShots(browser,fixture.entry,'single',product.chapters,timing,[shot]);
+    assert.deepEqual(checked.issues,[]);
+    assert.equal(checked.shots[0].frames,4);
+    assert.ok(checked.shots[0].worst.margin>=shot.margin);
+    assert.equal(checked.shots[0].checkpoints[0].frame,2);
+    const bad=await checkShots(browser,fixture.entry,'single',product.chapters,timing,[{...shot,margin:width}]);
+    assert.equal(bad.issues[0].code,'shot-outside-margin');
+    assert.equal(bad.shots[0].violations,4);
+  } finally { await browser.close(); }
 });

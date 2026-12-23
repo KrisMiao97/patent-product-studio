@@ -8,13 +8,16 @@ window.mountStudies = function (host, studies, applyPose) {
   };
   host.hidden = false;
   host.className = 'study';
+  const tierName = item => typeof item?.tier === 'string' ? item.tier.trim() : '';
+  const tiered = studies.some(tierName);
+  if (tiered) host.classList.add('studyTiered');
   const nav = el('div');
   nav.className = 'studyNav';
   nav.setAttribute('role', 'group');
-  nav.setAttribute('aria-label', '选择观察问题');
+  nav.setAttribute('aria-label', tiered ? '按层选择观察问题' : '选择观察问题');
   const card = el('article');
   card.setAttribute('aria-live', 'polite');
-  const prompt = el('h3', '选一个问题，定位到模型');
+  const prompt = el('h3', tiered ? '分层观察' : '选一个问题，定位到模型');
   host.append(prompt, nav, card);
   const buttons = [];
   let current = -1;
@@ -46,7 +49,10 @@ window.mountStudies = function (host, studies, applyPose) {
       figure.append(image, el('figcaption', item.figure.caption));
       card.append(figure);
     }
-    if (item.fact) card.append(el('small', [item.status, item.purpose].filter(Boolean).join(' · ')));
+    if (tiered || item.fact) {
+      const details = [tierName(item), item.status, item.purpose].filter(Boolean).join(' · ');
+      if (details || !tiered) card.append(el('small', details));
+    }
     card.append(el('h4', item.title), el('p', item.text));
     if (item.limit) { const note = el('p', item.limit); note.className = 'studyLimit'; card.append(note); }
     for (const [name, url] of item.links || []) {
@@ -54,9 +60,22 @@ window.mountStudies = function (host, studies, applyPose) {
     }
     if (move && matchMedia('(max-width:760px)').matches) stage?.scrollIntoView({block:'start'});
   }
+  let parent = nav, previousTier;
   studies.forEach((item, i) => {
+    const tier = tierName(item);
+    if (tiered && tier !== previousTier) {
+      const heading = el('div', tier || '其他观察问题');
+      heading.className = 'studyTierLabel';
+      parent = el('div');
+      parent.className = 'studyTierGroup';
+      parent.setAttribute('role', 'group');
+      parent.setAttribute('aria-label', heading.textContent);
+      parent.append(heading);
+      nav.append(parent);
+      previousTier = tier;
+    }
     const b = el('button', item.label); b.type = 'button'; b.setAttribute('aria-pressed','false');
-    b.onclick = () => show(i, true); buttons.push(b); nav.append(b);
+    b.onclick = () => show(i, true); buttons.push(b); parent.append(b);
   });
   return {show,release};
 };

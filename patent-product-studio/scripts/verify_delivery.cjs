@@ -226,7 +226,9 @@ async function inspectPage(browser,entryPage,members,entries) {
   const open=async(target=page)=>{
     await target.goto(url);
     checkErrors();
-    await target.waitForFunction(()=>window.productStudioError || window.productStudio?.inspect,null,{timeout:10000});
+    await target.waitForFunction(()=>window.productStudioError || window.productStudio?.inspect ||
+      (typeof window.productStudio?.renderAt==='function' && Number.isFinite(window.productStudio.duration)),
+    null,{timeout:10000});
     const error=await target.evaluate(()=>window.productStudioError);
     if (error) throw Error(error);
     checkErrors();
@@ -252,7 +254,9 @@ async function inspectPage(browser,entryPage,members,entries) {
     }
     const project=await page.evaluate(()=>{
       const product=window.PRODUCT, compare=window.PRODUCT_COMPARISON, api=window.productStudio;
-      return {duration:api.duration, studies:product ? (product.studies?.length??0) : (window.pressStudies?.length??null),
+      const canInspect=typeof api.inspect==='function';
+      return {duration:api.duration, canInspect,
+        studies:!canInspect ? null : product ? (product.studies?.length??0) : (window.pressStudies?.length??null),
         chapters:product?.chapters??api.chapters??[], comparison:compare?.experiments?.map(item=>({id:item.id,chapters:item.phases})),
         registered:Object.entries(window.productFilms??{}),
         workProduct:product ? JSON.parse(JSON.stringify(product)) : null};
@@ -284,10 +288,15 @@ async function inspectPage(browser,entryPage,members,entries) {
         await btn.click();
         const matched=await page.evaluate(index=>{
           const expected=(window.PRODUCT?.studies??window.pressStudies)[index];
-          const state=window.productStudio.viewState();
+          const api=window.productStudio;
+          const state=api.captureState?.()??api.viewState();
           return state.mode===expected.mode && Math.abs(state.progress-expected.at)<1e-8 &&
             document.querySelector('#study article h4')?.textContent===expected.title &&
-            document.querySelector('#parts [aria-pressed="true"]')?.dataset.id===expected.part;
+            document.querySelector('#parts [aria-pressed="true"]')?.dataset.id===expected.part &&
+            (expected.view?.length!==5 || state.targetZ===expected.view[4]) &&
+            (expected.focus===undefined || state.focus===expected.focus) &&
+            (expected.section===undefined || state.section===expected.section) &&
+            (expected.shellMode===undefined || state.shellMode===expected.shellMode);
         },i);
         if (!matched || await btn.getAttribute('aria-pressed')!=='true') throw Error('观察点定位失败：'+i);
       }
@@ -298,11 +307,14 @@ async function inspectPage(browser,entryPage,members,entries) {
         for (const progress of [0,.25,.5,.75,1]) {
           const sample=await page.evaluate(({mode,progress})=>{
             const {yaw,pitch}=window.PRODUCT?.camera??{};
-            const state=window.productStudio.inspect({mode,progress,yaw,pitch,zoom:1,targetY:null});
+            const api=window.productStudio;
+            const view={mode,progress,yaw,pitch,zoom:1,targetY:null};
+            const sampled=api.sampleAudit?.({...view,targetZ:null},false);
+            const state=sampled??api.inspect(view);
             if (window.PRODUCT && (!Array.isArray(state.pins) || state.pins.some(([label,point])=>!label ||
                 point?.length!==3 || !point.every(Number.isFinite)))) throw Error('标注需要标签和有限三维坐标');
             const labels=[...document.querySelectorAll('#studioPins .marker, #annotations .pin')];
-            const count=labels.filter(label=>getComputedStyle(label).visibility==='visible' &&
+            const count=sampled?.visiblePinCount??labels.filter(label=>getComputedStyle(label).visibility==='visible' &&
               getComputedStyle(label).display!=='none').length;
             return {count,pins:window.PRODUCT?state.pins:[]};
           },{mode,progress});
@@ -449,7 +461,9 @@ async function verify(entryPage, output, options) {
     if (browser) {
       try {
         runtime=await inspectPage(browser,entryPage,members,entries);
-        layers.web={status:'passed'};
+        layers.web=runtime.project.canInspect ? {status:'passed'} :
+          unverified('legacy-no-inspect','旧网页提供影片渲染，观察点、标注与网页交互未核验');
+        if (!runtime.project.canInspect) stats.unverified.push(layers.web.note);
         stats.observations=runtime.project.studies;
         stats.pinSamples=runtime.pins;
       } catch (error) {
@@ -478,7 +492,6 @@ async function verify(entryPage, output, options) {
     }
     if (!product && !runtime) stats.unverified.push('本包没有可静态读取的 PRODUCT 声明，技术结论与动态附图未核');
     layers.references={status:stats.references.issues.length?'failed':'passed',coverage:runtime?'declared-and-observed':'declared-only'};
-    layers.evidence={status:evidence.issues.length?'failed':product?'passed':'unverified',issues:evidence.issues};
     const assembly=assemblySpecs(product,{final,strict});
     if (assembly.issues.length) layers.geometry={status:'failed',issues:assembly.issues};
     if (runtime) {
@@ -515,11 +528,17 @@ async function verify(entryPage, output, options) {
           stats.unverified.push('关键帧审计缺少 v1.6.6 运行时或有效的部件网格');
         }
         checkErrors();
+        if (runtime.project.workProduct && declaration.value) {
+          const current=await page.evaluate(()=>JSON.parse(JSON.stringify(window.PRODUCT??null)));
+          if (!isDeepStrictEqual(current,declaration.value))
+            evidence.issues.push('执行观察点与采样后，运行时 PRODUCT 数据与静态声明有差异');
+        }
       } catch (error) {
         layers.web={status:'failed',detail:error.message};
         layers.geometry=unverified('web-runtime-failed','驱动连接未验证');
       }
     }
+    layers.evidence={status:evidence.issues.length?'failed':product?'passed':'unverified',issues:evidence.issues};
     if (runtime?.project.workProduct && !runtime.project.comparison) {
       const warning=applyPinIssues(stats,runtime.pinIssues,final);
       if (warning) console.error(warning);

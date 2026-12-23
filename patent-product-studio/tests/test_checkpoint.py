@@ -128,6 +128,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertCountEqual(report["removedConflictingEntries"], old)
         files = [p.relative_to(self.source).as_posix() for p in self.source.rglob("*") if p.is_file()]
         self.assertCountEqual(report["syncedFiles"], files)
+        self.assertIn("studio-stage.js", files)
         for name in files:
             self.assertEqual((self.target / name).read_bytes(), (self.source / name).read_bytes())
         self.assertTrue(all(not (self.target / name).exists() for name in old))
@@ -135,6 +136,20 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual((self.target / "notes.md").read_bytes(), b"notes")
         self.assertEqual(json.loads(self.sync())["removedConflictingEntries"], [])
         self.verify(entry, "static", "--static-only", "--web-only")
+
+    def test_legacy_package_still_passes_static_acceptance_without_studio(self):
+        self.create("--keep-index")
+        self.evidence()
+        entry = self.source / "index.html"
+        entry.write_text(entry.read_text(encoding="utf-8").replace(
+            '<script src="studio-stage.js"></script>', ""), encoding="utf-8")
+        (self.source / "studio-stage.js").unlink()
+        product = self.source / "product.js"
+        product.write_text(product.read_text(encoding="utf-8").replace(
+            '    "studio": true,\n', ""), encoding="utf-8")
+        result = self.verify(entry, "legacy", "--static-only", "--web-only")
+        self.assertEqual(result["layers"]["references"]["status"], "passed")
+        self.assertEqual(result["declaration"]["status"], "parsed")
 
     @unittest.skipUnless(os.environ.get("PLAYWRIGHT_MODULE") or os.environ.get("CHROMIUM"),
                          "需要已配置的离线浏览器")

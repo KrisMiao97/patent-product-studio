@@ -2,7 +2,7 @@
 
 给出产品型号和能核查的公开资料，例如产品说明书、专利公报或附图。专利产品三维图解把相关部件做成可离线打开的交互网页，你可以转动视角、拆开部件，或在两种工况间切换，观察它们怎样配合。
 
-[打开水壶互动图解](https://krismiao97.github.io/patent-review-kit/studio-kettle.html) · [在本地运行翻盖示例](#安装与运行) · 当前仓库源码 · **v1.6.10**
+[打开水壶互动图解](https://krismiao97.github.io/patent-review-kit/studio-kettle.html) · [在本地运行翻盖示例](#安装与运行) · 当前仓库源码 · **v1.7.0**
 
 ## 取出水壶滤件时，壶嘴里的框架会一起出来吗？
 
@@ -28,6 +28,14 @@ python3 scripts/new_project.py demo --example compare
 如需单独导出视频，请查看[建模与导出](patent-product-studio/references/production.md)。归档包内含离线网页运行资源与可重生成示例，视频可用脚本另行生成。渲染库采用随附的 [Three.js MIT 许可](patent-product-studio/templates/shared/lib/LICENSE.txt)。爱乐压示例引用公开公报中的附图，见[原文和型号依据](patent-product-studio/references/evidence.md)。
 
 ## 本版更新
+
+### v1.7.0
+
+- 新建单品默认使用离线软箱反射和随模型尺度调整的阴影。旧产品继续沿用原有光照。
+- 单品可提供透视、实体和隐藏三种外壳状态，并按阅读顺序分组观察点与部件。
+- 截图可指定外壳、观察中心和焦点。几何验收会临时显出已登记外壳，测完恢复视图。[单品模板配置](patent-product-studio/references/production.md#棚拍外壳与导览)
+
+### v1.6.10
 
 - 恢复交付验收、装配关系、独立视觉复核、影片与分发的回归测试。
 - 导片与验收会检测 FFmpeg 的实际编解码能力。未指定 FFmpeg 时，先查 PATH，再查常见安装位置。缺少完整版时，仍可按原约定部分交付离线互动网页，并在浏览器可用时导出关键帧。安装和验收步骤见[建模与导出](patent-product-studio/references/production.md)。

@@ -5,6 +5,7 @@ window.PRODUCT = {
     "category": "机械基础 / 教学示意",
     "precision": "本例为自建几何练习。尺寸、开合角和展示时序为示意值。",
     "sources": [],
+    "studio": true,
     "requireChapterFacts": true,
     "supportsSection": true,
     "sectionPlane": {"normal": [1, 0, 0], "constant": 0},

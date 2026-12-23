@@ -12,7 +12,8 @@ node scripts/snapshot.cjs PAGE.html OUT_DIR --presets front,back,left,right,top,
 node scripts/snapshot.cjs PAGE.html --spec shots.json --out-dir OUT_DIR [--width 1200] [--height 900] [--overwrite]
 node scripts/snapshot.cjs PAGE.html --mode work --audit-keyframes 0,0.25,0.5,0.75,1 [--report audit.json]
 View options: --mode whole|explode|work --progress 0..1 --yaw rad --pitch rad --zoom n
-  --target-y n --isolate id1,id2 --hide id1,id2 --comparison ID --time seconds
+  --target-y n --target-z n --focus ID --shell-mode translucent|solid|hidden
+  --isolate id1,id2 --hide id1,id2 --comparison ID --time seconds
   --closeup true|false|0..1 --section true|false --layout both|left|right --clean
 Output options: --compare-ref IMAGE --ref-label TEXT --ref-crop x,y,w,h --contact-sheet OUT.png
 Audit options: --audit --audit-keyframes 0,0.5,1 --report OUT.json [--portable-report] --fail-on-error
@@ -23,7 +24,8 @@ const presets = {
   left: [-Math.PI / 2, 0], right: [Math.PI / 2, 0],
   top: [0, Math.PI / 2], iso: [Math.PI / 4, Math.asin(1 / Math.sqrt(3))]
 };
-const singleKeys = ['mode', 'progress', 'targetY', 'isolate', 'hide'];
+const capabilities = ['shellMode', 'targetZ', 'focus'];
+const singleKeys = ['mode', 'progress', 'targetY', 'isolate', 'hide', ...capabilities];
 const pairedKeys = ['comparison', 'time', 'closeup', 'layout'];
 const inRange = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
 const idList = value => Array.isArray(value) && value.every(id => typeof id === 'string' && id.trim() === id && id.length);
@@ -34,6 +36,9 @@ const validators = {
   pitch: value => inRange(value, -Math.PI / 2, Math.PI / 2),
   zoom: value => Number.isFinite(value) && value > 0,
   targetY: Number.isFinite,
+  targetZ: Number.isFinite,
+  focus: value => idList([value]),
+  shellMode: value => ['translucent','solid','hidden'].includes(value),
   isolate: idList,
   hide: idList,
   comparison: value => typeof value === 'string' && /^[a-z][\w-]*$/.test(value),
@@ -43,7 +48,7 @@ const validators = {
   layout: value => ['both', 'left', 'right'].includes(value),
   clean: value => typeof value === 'boolean'
 };
-const numbers = new Set(['progress', 'yaw', 'pitch', 'zoom', 'targetY', 'time', 'width', 'height']);
+const numbers = new Set(['progress', 'yaw', 'pitch', 'zoom', 'targetY', 'targetZ', 'time', 'width', 'height']);
 
 function cliValue(key, value) {
   if (key === 'isolate' || key === 'hide') return value ? value.split(',') : [];
@@ -98,7 +103,8 @@ function reference(ref, directory) {
 
 async function parse(args) {
   const positional = [], options = {}, settings = {};
-  const aliases = {'portable-report':'portableReport', 'target-y':'targetY', 'out-dir':'outDir', 'compare-ref':'compareRef',
+  const aliases = {'portable-report':'portableReport', 'target-y':'targetY', 'target-z':'targetZ', 'shell-mode':'shellMode',
+    'out-dir':'outDir', 'compare-ref':'compareRef',
     'ref-label':'refLabel', 'ref-crop':'refCrop', 'contact-sheet':'contactSheet',
     'audit-keyframes':'auditKeyframes', 'fail-on-error':'failOnError'};
   const controls = ['portableReport','width','height','outDir','presets','spec','overwrite','compareRef','refLabel','refCrop',
@@ -196,28 +202,46 @@ async function checkPage(page, errors) {
   if (error || errors.length) throw Error([error, ...errors].filter(Boolean).join('\n'));
 }
 
-async function inspect(page, options, initial, audit) {
-  const paired = Object.hasOwn(initial, 'comparison');
+function checkCapabilities(options,initial) {
+  const paired = Object.hasOwn(initial,'comparison');
   const unsupported = (paired ? singleKeys : pairedKeys).filter(key => Object.hasOwn(options, key));
-  if (!Object.hasOwn(initial,'section') && Object.hasOwn(options,'section')) unsupported.push('section');
+  for (const key of paired ? ['section'] : ['section',...capabilities]) {
+    if (!Object.hasOwn(initial,key) && Object.hasOwn(options,key)) unsupported.push(key);
+  }
   if (unsupported.length) throw Error('View does not support: ' + unsupported.join(', '));
-  const result = await page.evaluate(({initial, options, paired, audit}) => {
+}
+
+async function inspect(page, options, initial, snapshot, audit) {
+  checkCapabilities(options,initial);
+  const paired = Object.hasOwn(initial, 'comparison');
+  const result = await page.evaluate(({initial, snapshot, options, paired, audit}) => {
     if (paired) {
       const {comparison, time, yaw, pitch, zoom, section, closeup, layout} = initial;
       window.productStudio.inspect({comparison, time, yaw, pitch, zoom, section, closeup, layout});
-    } else {
+    } else if (snapshot) window.productStudio.restoreState(snapshot);
+    else {
       const {mode, progress, yaw, pitch, zoom, section} = initial;
-      window.productStudio.inspect({mode, progress, yaw, pitch, zoom, section, targetY: null});
+      const supported = Object.fromEntries(['shellMode','targetZ','focus'].filter(key=>Object.hasOwn(initial,key))
+        .map(key=>[key,initial[key]]));
+      window.productStudio.inspect({mode, progress, yaw, pitch, zoom, section, targetY:initial.targetY??null,
+        isolate:initial.isolate??[],hide:initial.hide??[],clean:initial.clean??false,...supported});
     }
     const state = window.productStudio.inspect(options);
     if (!audit) return {state};
     try {
-      return {state,audit:window.productStudio.audit()};
+      const audited=window.productStudio.audit();
+      const restricted={hiddenShell:state.shellMode==='hidden' || state.shellOpacityScale===0,
+        section:state.section===true,isolate:Boolean(state.isolate?.length),hide:Boolean(state.hide?.length)};
+      if (Object.values(restricted).some(Boolean)) {
+        audited.auditScope='view-subset';
+        audited.restrictedBy=Object.fromEntries(Object.entries(restricted).filter(([,active])=>active));
+      }
+      return {state,audit:audited};
     } catch (error) {
       if (error.name === 'StudioAuditConfigurationError') return {configurationError:error.message};
       throw error;
     }
-  }, {initial,options,paired,audit});
+  }, {initial,snapshot,options,paired,audit});
   if (result.configurationError) throw Object.assign(Error(result.configurationError),{code:'AUDIT_CONFIGURATION'});
   return result;
 }
@@ -246,8 +270,8 @@ function serializeReport(report,config) {
   },2);
 }
 
-async function capture(page, cdp, errors, shot, initial, runAudit, composition) {
-  const result = await inspect(page, shot.options, initial, runAudit);
+async function capture(page, cdp, errors, shot, initial, snapshot, runAudit, composition) {
+  const result = await inspect(page, shot.options, initial, snapshot, runAudit);
   // Wait for Chromium to composite the WebGL canvas after the synchronous draw.
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await checkPage(page, errors);
@@ -264,7 +288,7 @@ async function capture(page, cdp, errors, shot, initial, runAudit, composition) 
   return output;
 }
 
-async function scan(page, config, initial, errors) {
+async function scan(page, config, initial, snapshot, errors) {
   if (!config.keyframes.length) return [];
   const paired = Object.hasOwn(initial,'comparison');
   const duration = paired ? await page.evaluate(() => window.productStudio.duration) : null;
@@ -274,7 +298,7 @@ async function scan(page, config, initial, errors) {
   for (const shot of seeds) {
     for (const progress of config.keyframes) {
       const options = {...shot.options,...(paired ? {time:duration*progress} : {progress})};
-      const result = await inspect(page,options,initial,true);
+      const result = await inspect(page,options,initial,snapshot,true);
       await checkPage(page,errors);
       frames.push({shot:shot.output,progress,...result});
     }
@@ -285,7 +309,10 @@ async function scan(page, config, initial, errors) {
 function auditSummary(shots, keyframes) {
   const frames = [...shots,...keyframes].map(frame=>frame.audit);
   const coverageIncomplete = frames.filter(frame=>frame.coverage!=='tagged-parts').length;
+  const subsets=frames.filter(frame=>frame.auditScope==='view-subset');
   return {auditedFrames:frames.length,coverageIncomplete,coverage:coverageIncomplete?'incomplete':'tagged-parts',
+    ...(subsets.length?{auditScope:'view-subset',subsetFrames:subsets.length,
+      restrictedBy:Object.assign({},...subsets.map(frame=>frame.restrictedBy))}:{}),
     intersections:frames.reduce((sum,frame)=>sum+frame.intersections.length,0),
     geometryIssues:frames.reduce((sum,frame)=>sum+frame.geometryIssues.length,0),
     hiddenPins:frames.reduce((sum,frame)=>sum+frame.hiddenCount,0),
@@ -319,15 +346,21 @@ async function main(config) {
     }
     await page.evaluate(() => document.fonts.ready);
     const initial = await page.evaluate(() => window.productStudio.inspect());
+    const snapshot = await page.evaluate(() => {
+      const api=window.productStudio;
+      return typeof api.restoreState==='function' ? api.captureState?.()??null : null;
+    });
+    for (const shot of config.shots) checkCapabilities(shot.options,initial);
+    if (!config.shots.length) checkCapabilities(config.options,initial);
     const cdp = await page.context().newCDPSession(page);
     const composition = config.sheet || config.shots.some(shot=>shot.ref) ? await context.newPage() : null;
     const shots = [];
     for (const shot of config.shots) {
-      shots.push(await capture(page,cdp,errors,shot,initial,config.audit,composition));
+      shots.push(await capture(page,cdp,errors,shot,initial,snapshot,config.audit,composition));
     }
     const result = {page:config.page,width:config.width,height:config.height,shots};
     if (config.audit) {
-      result.keyframes = await scan(page,config,initial,errors);
+      result.keyframes = await scan(page,config,initial,snapshot,errors);
       result.auditSummary = auditSummary(shots,result.keyframes);
     }
     if (config.sheet) {
@@ -368,8 +401,11 @@ async function main(config) {
   }
 }
 
-if (process.argv.includes('--help')) console.log(help);
-else parse(process.argv.slice(2)).then(main).then(result => console.log(JSON.stringify(result))).catch(error => {
-  console.error(error.message);
-  process.exitCode = 1;
-});
+module.exports={parse,checkCapabilities};
+if (require.main===module) {
+  if (process.argv.includes('--help')) console.log(help);
+  else parse(process.argv.slice(2)).then(main).then(result => console.log(JSON.stringify(result))).catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

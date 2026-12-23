@@ -39,6 +39,12 @@ class DistributionTests(unittest.TestCase):
 
     def test_reproducible_and_equal_scaffold(self):
         native, buddy, manifest = package.payloads()
+        stage = "templates/starter/studio-stage.js"
+        flat_stage = "templates/starter--studio-stage.js"
+        self.assertIn(stage, native)
+        self.assertIn(flat_stage, buddy)
+        self.assertEqual(native[stage], buddy[flat_stage])
+        self.assertNotIn("--", Path(stage).name)
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
             root = Path(folder)
             first, second = root / "a.zip", root / "b.zip"
@@ -73,6 +79,20 @@ class DistributionTests(unittest.TestCase):
                 role = "三维对比图解" if "compare" in example else "三维图解"
                 self.assertTrue((b / f"{example}-{role}.html").is_file())
                 self.assertFalse((b / "index.html").exists())
+                for generated in (a, b):
+                    stage_file = generated / "studio-stage.js"
+                    html = (generated / f"{example}-{role}.html").read_text(encoding="utf-8")
+                    if example == "starter":
+                        self.assertEqual(stage_file.read_bytes(), native[stage])
+                        scripts = re.findall(r'<script src="([^"]+)">', html)
+                        self.assertLess(scripts.index("studio-stage.js"), scripts.index("product.js"))
+                        self.assertLess(scripts.index("product.js"), scripts.index("viewer.js"))
+                        self.assertTrue(all((generated / name).is_file() for name in scripts))
+                        evidence = (generated / f"{example}-图解依据.html").read_text(encoding="utf-8")
+                        self.assertNotIn("studio-stage.js", evidence)
+                    else:
+                        self.assertFalse(stage_file.exists())
+                        self.assertNotIn("studio-stage.js", html)
                 # Catch stale local URLs in any shipped template, including JS-built links.
                 old_page = re.compile(r"""["'](?:\./)?(?:index|evidence)\.html(?:[?#"'])""", re.IGNORECASE)
                 for file in b.rglob("*"):

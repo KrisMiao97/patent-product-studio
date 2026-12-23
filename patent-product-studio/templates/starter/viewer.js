@@ -7,6 +7,9 @@
   };
   if(!P){fail('没有读取到产品资料。请检查 product.js。');return;}
   const modeNames={whole:'整机视图',explode:'分解视图',work:'工作原理'};
+  const shellModes=['translucent','solid','hidden'];
+  const shellLabels={translucent:'外壳：透视',solid:'外壳：实体',hidden:'外壳：隐藏',...P.shellLabels};
+  const validFocus=value=>value===null || (typeof value==='string' && value.trim()===value && value.length>0);
   const clamp=(n,l=0,h=1)=>Math.max(l,Math.min(h,n));
   const angleDelta=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a));
   const ease=x=>{const f=clamp(x);return f*f*(3-2*f);};
@@ -33,8 +36,11 @@
       const view=item.view;
       if(!item.label||!item.title||!item.text||!ids.has(item.part)||!Object.hasOwn(modeNames,item.mode)
         ||!Number.isFinite(item.at)||item.at<0||item.at>1||!Array.isArray(view)||view.length<3
-        ||view.length>4||!view.every(Number.isFinite)||view[2]<=0)
+        ||view.length>5||!view.every(Number.isFinite)||view[2]<=0)
         throw Error('观察点的说明、部件或视角无效');
+      if (item.section!==undefined && typeof item.section!=='boolean' ||
+          item.shellMode!==undefined && !shellModes.includes(item.shellMode) ||
+          item.focus!==undefined && !validFocus(item.focus)) throw Error('观察点的剖视、外壳或焦点无效');
       if(item.figure&&(!item.figure.src||!item.figure.caption))throw Error('观察点的原图需要图片及图号说明');
       for(const ref of item.links||[]){
         if(!Array.isArray(ref)||!ref[0]||!ref[1]||!['https:','http:','file:'].includes(new URL(ref[1],location.href).protocol))
@@ -49,7 +55,7 @@
       if(!Object.hasOwn(modeNames,mode)||!Number.isFinite(at)||at>=P.duration||(previous&&at<=previous.at)||
           ![from,to].every(n=>Number.isFinite(n)&&n>=0&&n<=1)||!Array.isArray(yaw)||yaw.length!==2||!yaw.every(Number.isFinite))
         throw Error('镜头时间或姿态无效：' + at);
-      for (const field of ['pitch','zoom','targetY']) {
+      for (const field of ['pitch','zoom','targetY','targetZ']) {
         const value = chapter[field];
         if (value === undefined) continue;
         const values = Array.isArray(value) ? value : [value];
@@ -57,6 +63,8 @@
             !values.every(n => Number.isFinite(n) && (field !== 'zoom' || n > 0)))
           throw Error('镜头 ' + at + ' 秒的 ' + field + ' 无效');
       }
+      if (chapter.shellMode!==undefined && !shellModes.includes(chapter.shellMode) ||
+          chapter.focus!==undefined && !validFocus(chapter.focus)) throw Error('镜头的外壳或焦点无效：'+at);
       for (const field of ['cut','rewind','section']) {
         if (chapter[field] !== undefined && typeof chapter[field] !== 'boolean')
           throw Error('镜头 ' + at + ' 秒的 ' + field + ' 需要布尔值');
@@ -95,13 +103,60 @@
   $('openSources').onclick=()=>$('sources').showModal();$('closeSources').onclick=()=>$('sources').close();
   const scene=new THREE.Scene();
   let renderer;
-  try{renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});}catch(err){fail('当前浏览器未开启 WebGL。请使用支持三维显示的浏览器。');return;}
-  renderer.setPixelRatio(Math.min(devicePixelRatio,1.6));renderer.setClearColor(0,0);renderer.localClippingEnabled=true;
-  root.append(renderer.domElement);
-  scene.add(new THREE.HemisphereLight(0xfff9ed,0x66696a,2.25));
-  for(const [x,y,z,power] of [[2,3,4,3],[-3,1,-2,2]]){const light=new THREE.DirectionalLight(0xffffff,power);light.position.set(x,y,z);scene.add(light);}
+  function createRenderer(){
+    const instance=new THREE.WebGLRenderer({antialias:true,alpha:true});
+    instance.setPixelRatio(Math.min(devicePixelRatio,1.6));
+    instance.setClearColor(0,0);
+    instance.localClippingEnabled=true;
+    return instance;
+  }
+  try{renderer=createRenderer();}catch(err){fail('当前浏览器未开启 WebGL。请使用支持三维显示的浏览器。');return;}
+  function legacyLights(){
+    scene.add(new THREE.HemisphereLight(0xfff9ed,0x66696a,2.25));
+    for(const [x,y,z,power] of [[2,3,4,3],[-3,1,-2,2]]){
+      const light=new THREE.DirectionalLight(0xffffff,power);
+      light.position.set(x,y,z);
+      scene.add(light);
+    }
+  }
   const built=P.build(THREE);scene.add(built.root);
   const partFilter=window.studioPartFilter(built.root);
+  let filters={isolate:[],hide:[]};
+  function setFilters(opts){
+    filters={isolate:[...(opts.isolate??[])],hide:[...(opts.hide??[])]};
+    partFilter.set(filters);
+  }
+  const shellSupported=typeof built.setShellMode==='function' && typeof built.getShellMode==='function';
+  const initialShellMode=shellSupported ? built.getShellMode() : undefined;
+  const shellParts=shellSupported ? [...new Set(built.getShellParts?.()??built.shellParts??[])] : [];
+  if(shellSupported && (!shellModes.includes(initialShellMode) || shellParts.some(id=>!ids.has(id)))){
+    fail('外壳初态或登记的部件 ID 无效。');return;
+  }
+  if(!shellSupported && [...(P.studies??[]),...P.chapters].some(item=>item.shellMode!==undefined)){
+    fail('观察点或影片使用了外壳状态，但模型未提供外壳控制。');return;
+  }
+  const shellButton=$('studioShell');
+  let shellMode=initialShellMode, shellOpacityOverride=null, preWorkShellMode=null;
+  function syncShell(){
+    if(!shellButton || !shellSupported)return;
+    shellButton.textContent=shellLabels[shellMode];
+    shellButton.setAttribute('aria-pressed',String(shellMode!=='translucent'));
+  }
+  function setShell(value){
+    if(!shellSupported || !shellModes.includes(value))throw Error('模型不支持外壳状态：'+value);
+    shellMode=value;
+    built.setShellMode(value);
+    syncShell();
+  }
+  if(shellButton && shellSupported){
+    shellButton.hidden=false;
+    syncShell();
+    shellButton.onclick=()=>{
+      studyUI?.release();
+      setShell(shellModes[(shellModes.indexOf(shellMode)+1)%shellModes.length]);
+      draw();
+    };
+  }
   const annotations=window.StudioPins.create($('studioPins'),root);
   const customSection=typeof built.setSection==='function';
   const sectionSupported=P.supportsSection===true||customSection;
@@ -114,52 +169,168 @@
   let section=false;
   function setSection(on){
     section=on;
-    sectionButton.setAttribute('aria-pressed',String(on));
-    if(customSection)built.setSection(on);
-    else sectionPlane.setEnabled(on);
+    sectionButton?.setAttribute('aria-pressed',String(on));
+    sectionPlane?.setEnabled(on);
   }
   if(sectionSupported){
-    sectionButton.hidden=false;
-    sectionButton.onclick=()=>{setSection(!section);draw();};
+    if(sectionButton){
+      sectionButton.hidden=false;
+      sectionButton.onclick=()=>{setSection(!section);draw();};
+    }
     setSection(false);
   }
   const camera=new THREE.OrthographicCamera(),target=new THREE.Vector3(...P.camera.target), film=new URLSearchParams(location.search).has('film');
   if(film)document.body.classList.add('film');
   let mode='whole',progress=0,yaw=P.camera.yaw,pitch=P.camera.pitch,zoom=1,playing=false,raf=0,last=0;
+  let focus=null, clean=false;
   let studyUI, currentPins=[];
+  let stage, renderPath='legacy';
+  const studioOptions=P.studio===true ? {} : P.studio && typeof P.studio==='object' && P.studio.enabled!==false ? P.studio : null;
+  if(studioOptions){
+    try{
+      placeCamera(root.clientWidth||1,root.clientHeight||1);
+      poseModel('whole',0);
+      built.root.updateMatrixWorld(true);
+      stage=window.StudioStage.install(THREE,renderer,scene,built.root,studioOptions,film);
+      renderPath='studio';
+    }catch(error){
+      renderer.dispose();
+      renderer.forceContextLoss();
+      try{renderer=createRenderer();}catch(err){fail('当前浏览器无法恢复 WebGL。');return;}
+      renderPath='fallback';
+    }
+  }
+  if(!stage)legacyLights();
+  root.append(renderer.domElement);
+  if(stage || typeof built.dispose==='function')window.addEventListener('pagehide',event=>{
+    if(event.persisted)return;
+    stage?.dispose();
+    built.dispose?.();
+    renderer.dispose();
+  });
   const sceneFade=document.createElement('div');
   sceneFade.id='filmSceneFade';
   sceneFade.setAttribute('aria-hidden','true');
   root.after(sceneFade);
   const saved={whole:0,explode:.7,work:0};
-  function draw(){
-    const w=root.clientWidth||1,h=root.clientHeight||1,aspect=w/h;
-    const size=renderer.getSize(new THREE.Vector2());if(size.x!==w||size.y!==h)renderer.setSize(w,h,false);
+  function setFocus(value){
+    if(!validFocus(value))throw Error('焦点 ID 无效');
+    focus=value;
+    built.setFocus?.(value);
+  }
+  function setClean(on){
+    clean=on;
+    document.body.classList.toggle('studio-clean',clean);
+  }
+  function opacityScale(){
+    return shellSupported ? built.getShellOpacityScale?.()??shellOpacityOverride??1 : undefined;
+  }
+  function poseModel(nextMode,at){
+    partFilter.restore();
+    if(shellSupported)built.setShellOpacityScale?.(1);
+    const frame=built.pose(nextMode,at,camera);
+    if(shellSupported){
+      if(built.getShellMode()!==shellMode)built.setShellMode(shellMode);
+      if(shellOpacityOverride!==null)built.setShellOpacityScale?.(shellOpacityOverride);
+    }
+    if(customSection)built.setSection(section);
+    if(section && sectionPlane)sectionPlane.applyTo(built.root);
+    partFilter.apply();
+    return frame;
+  }
+  function draws(mesh){
+    if(!mesh.isMesh || !camera.layers.test(mesh.layers) || (mesh.isInstancedMesh && !mesh.count))return false;
+    for(let item=mesh;item;item=item.parent)if(!item.visible || item.userData.auditIgnore===true)return false;
+    return true;
+  }
+  function meshOwner(mesh){
+    for(let item=mesh;item;item=item.parent)if(item.userData.part)return item.userData.part;
+    return null;
+  }
+  function showPins(markers){
+    if((shellMode!=='hidden' && opacityScale()!==0) || !markers.some(([, ,id])=>shellParts.includes(id)))return markers;
+    const owned=new Map();
+    built.root.traverse(mesh=>{
+      if(!mesh.isMesh)return;
+      const id=meshOwner(mesh);
+      if(!shellParts.includes(id))return;
+      for(let node=mesh;node;node=node.parent)if(node.userData.auditIgnore===true)return;
+      if(!owned.has(id))owned.set(id,[]);
+      owned.get(id).push(mesh);
+    });
+    return markers.filter(([,point,id,options])=>{
+      const meshes=owned.get(id);
+      if(!meshes || point?.length!==3 || !point.every(Number.isFinite))return true;
+      const found=options?.mesh===undefined ? meshes : meshes.filter(mesh=>mesh.name===options.mesh);
+      if(options?.mesh!==undefined && found.length!==1)return true;
+      const bounds=new THREE.Box3(), transformed=new THREE.Box3();
+      for(const mesh of found){
+        const shape=mesh.isInstancedMesh || mesh.isSkinnedMesh ? mesh : mesh.geometry;
+        shape.computeBoundingBox();
+        bounds.union(transformed.copy(shape.boundingBox).applyMatrix4(mesh.matrixWorld));
+      }
+      if(bounds.isEmpty())return true;
+      const size=bounds.getSize(new THREE.Vector3()).length();
+      const tolerance=options?.tolerance??Math.max(size*.02,1e-6);
+      return !Number.isFinite(tolerance) || tolerance<0 || tolerance>Math.max(size*.05,1e-6) ||
+        bounds.distanceToPoint(new THREE.Vector3(...point))>tolerance;
+    });
+  }
+  function placeCamera(w,h){
+    const aspect=w/h;
     const span=P.camera.span,half=span/(2*zoom*Math.min(1,aspect)),rad=span*3;
     camera.left=-half*aspect;camera.right=half*aspect;camera.top=half;camera.bottom=-half;
     camera.near=span*.005;camera.far=span*15;
     window.studioOrbit(camera,target,yaw,pitch,rad);camera.updateProjectionMatrix();
-    partFilter.restore();
-    const frame=built.pose(mode,progress,camera);
-    if(section&&sectionPlane)sectionPlane.applyTo(built.root);
-    partFilter.apply();renderer.render(scene,camera);
+    camera.updateMatrixWorld(true);
+  }
+  function draw(render=true){
+    const w=root.clientWidth||1,h=root.clientHeight||1;
+    if(render){
+      const size=renderer.getSize(new THREE.Vector2());if(size.x!==w||size.y!==h)renderer.setSize(w,h,false);
+    }
+    placeCamera(w,h);
+    const frame=poseModel(mode,progress);
+    if(render){
+      stage?.update({mode,section,clean,filtered:filters.isolate.length>0 || filters.hide.length>0});
+      renderer.render(scene,camera);
+    }else built.root.updateMatrixWorld(true);
     const markers=frame?.pins??built.getPins?.(mode,progress)??[];
-    currentPins=markers;
-    annotations.draw(markers,point=>{
+    currentPins=showPins(markers);
+    annotations.draw(currentPins,point=>{
       const v=new THREE.Vector3(...point).project(camera);
       return [(v.x+1)*w/2,(1-v.y)*h/2];
     });
   }
   function selectPart(id){
     const p=P.parts.find(x=>x.id===id);if(!p)return;
-    for(const b of $('parts').children)b.setAttribute('aria-pressed',String(b.dataset.id===id));
+    for(const b of $('parts').querySelectorAll('button.part'))b.setAttribute('aria-pressed',String(b.dataset.id===id));
     const box=$('partInfo');box.replaceChildren();
     for(const n of p.notes){
       const row=document.createElement('div');row.textContent=[n.status,n.purpose,n.text,n.fact && n.limit].filter(Boolean).join(' · ');box.append(row);
       for(const ref of n.refs||[]){const s=sources.get(ref.id);box.append(sourceLink(s,[s.label,ref.kind,ref.where,ref.view].filter(Boolean).join(' · ')),document.createElement('br'));}
     }
   }
-  P.parts.forEach(p=>{const b=document.createElement('button');b.textContent=p.name;b.className='part';b.dataset.id=p.id;b.onclick=()=>{studyUI?.release();selectPart(p.id);};$('parts').append(b);});
+  const partsHost=$('parts');
+  const tieredParts=P.parts.some(p=>typeof p.group==='string' && p.group.trim());
+  if(tieredParts)partsHost.classList.add('partsTiered');
+  let partButtons=partsHost, lastGroup;
+  for(const part of P.parts){
+    const group=typeof part.group==='string' ? part.group.trim() : '';
+    if(tieredParts && group!==lastGroup){
+      const segment=document.createElement('div'), label=document.createElement('div');
+      segment.className='partTierGroup';
+      label.className='partTierLabel';label.textContent=group || '其他部件';
+      partButtons=document.createElement('div');partButtons.className='partTierBtns';
+      segment.setAttribute('role','group');segment.setAttribute('aria-label',label.textContent);
+      segment.append(label,partButtons);partsHost.append(segment);
+      lastGroup=group;
+    }
+    const button=document.createElement('button');
+    button.textContent=part.name;button.className='part';button.dataset.id=part.id;
+    button.onclick=()=>{studyUI?.release();selectPart(part.id);};
+    partButtons.append(button);
+  }
   function sync(){
     $('value').textContent=mode==='whole'?'':Math.round(progress*100)+'%';$('slider').value=Math.round(progress*100);
     $('play').textContent=playing?'暂停':mode==='whole'?'自动旋转':progress>=1?'重新播放':'播放';
@@ -172,8 +343,26 @@
     document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(mode===b.dataset.mode)));
     sync();
   }
-  function changeMode(name){
-    stop();studyUI?.release();target.fromArray(P.camera.target);mode=name;progress=saved[mode];
+  function changeMode(name,item){
+    stop();studyUI?.release();target.fromArray(P.camera.target);setFocus(item?.focus??null);
+    if(shellSupported){
+      const entering=mode!=='work' && name==='work';
+      const leaving=mode==='work' && name!=='work';
+      if(entering)preWorkShellMode=shellMode;
+      const next=item?.shellMode??(entering?'translucent':leaving?preWorkShellMode:null);
+      if(next)setShell(next);
+      if(leaving)preWorkShellMode=null;
+      shellOpacityOverride=null;
+    }
+    mode=name;
+    progress=item ? (saved[mode]=item.at) : saved[mode];
+    if(item){
+      [yaw,pitch,zoom]=item.view;
+      target.y=item.view[3]??P.camera.target[1];
+      target.z=item.view[4]??P.camera.target[2];
+      if(sectionSupported && typeof item.section==='boolean')setSection(item.section);
+      selectPart(item.part);
+    }
     updateMode();draw();
   }
   function tick(now){
@@ -184,7 +373,7 @@
   document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>changeMode(b.dataset.mode));
   $('play').onclick=()=>{studyUI?.release();if(playing){stop();return;}if(progress>=1&&mode!=='whole')progress=0;playing=true;last=performance.now();sync();raf=requestAnimationFrame(tick);};
   $('slider').oninput=()=>{studyUI?.release();const value=Number($('slider').value)/100;stop();progress=saved[mode]=value;sync();draw();};
-  function magnify(factor){studyUI?.release();zoom=clamp(zoom*factor,.5,3);draw();}
+  function magnify(factor){studyUI?.release();zoom=clamp(zoom*factor,.5,4.8);draw();}
   function reset(){studyUI?.release();target.fromArray(P.camera.target);yaw=P.camera.yaw;pitch=P.camera.pitch;zoom=1;draw();}
   $('plus').onclick=()=>magnify(1.17);$('minus').onclick=()=>magnify(1/1.17);$('reset').onclick=reset;
   root.onwheel=e=>{e.preventDefault();magnify(Math.exp(-e.deltaY*.0013));};
@@ -201,13 +390,8 @@
   root.onkeydown=e=>{if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','+','=','-','Home'].includes(e.key))return;e.preventDefault();studyUI?.release();
     if(e.key==='Home')reset();if(e.key==='+'||e.key==='=')magnify(1.15);if(e.key==='-')magnify(1/1.15);
     if(e.key==='ArrowLeft')yaw-=.15;if(e.key==='ArrowRight')yaw+=.15;if(e.key==='ArrowUp')pitch=clamp(pitch+.12,-1.48,1.48);if(e.key==='ArrowDown')pitch=clamp(pitch-.12,-1.48,1.48);draw();};
-  studyUI=window.mountStudies?.($('study'),P.studies,item=>{
-    changeMode(item.mode);
-    progress=saved[mode]=item.at;
-    [yaw,pitch,zoom]=item.view; target.y=item.view[3]??P.camera.target[1];
-    selectPart(item.part);sync();draw();
-  });
-  const cameraDefaults={pitch:P.camera.pitch,zoom:1,targetY:P.camera.target[1]};
+  studyUI=window.mountStudies?.($('study'),P.studies,item=>changeMode(item.mode,item));
+  const cameraDefaults={pitch:P.camera.pitch,zoom:1,targetY:P.camera.target[1],targetZ:P.camera.target[2]};
   function cameraRange(chapter,key) {
     const value=chapter[key]??cameraDefaults[key];
     return Array.isArray(value) ? value : [value,value];
@@ -239,7 +423,7 @@
       plateOpacity:Math.min(switchesSection && previous.mode===c.mode ? 1 : ease(elapsed/fadeWindow),ease((end-t)/fadeWindow)),
       progress:fromPrevious && previous.mode===c.mode ? mix(previous.to,c.from,blend) : mix(c.from,c.to,f),
       yaw:fromPrevious ? angleMix(previous.yaw[1],c.yaw[0],blend) : angleMix(...c.yaw,f),
-      pitch:cameraValue('pitch'),zoom:cameraValue('zoom'),targetY:cameraValue('targetY')};
+      pitch:cameraValue('pitch'),zoom:cameraValue('zoom'),targetY:cameraValue('targetY'),targetZ:cameraValue('targetZ')};
   }
   const decodedPlates=new Map();
   let renderRequest=0;
@@ -261,11 +445,19 @@
       await decodedPlates.get(c.figure.src);
       if (request!==renderRequest) return;
     }
-    partFilter.set({});
-    document.body.classList.remove('studio-clean');
-    if(sectionSupported && section!==frame.section) setSection(frame.section);
+    stop();
+    setFilters({});
+    setClean(false);
+    if(sectionSupported)setSection(frame.section??false);
     target.fromArray(P.camera.target);
     target.y=frame.targetY;
+    target.z=frame.targetZ??sampled.targetZ;
+    setFocus(c.focus??null);
+    if(shellSupported){
+      setShell(c.shellMode??initialShellMode);
+      shellOpacityOverride=1;
+      preWorkShellMode=null;
+    }
     ({mode,progress,yaw,pitch,zoom}=frame);
     sceneFade.style.opacity=frame.sceneFade;
     $('filmKicker').textContent=[c.purpose,frame.transition].filter(Boolean).join(' \u00b7 ')||modeNames[mode];
@@ -285,27 +477,111 @@
     return frame;
   }
   function audit(opts={}){
+    const allowedContacts=opts.allowedContacts??P.allowedContacts;
+    if(Array.isArray(allowedContacts) && allowedContacts.some(rule=>
+      (Array.isArray(rule)?rule:rule?.parts)?.some?.(id=>shellParts.includes(id)) &&
+      !Number.isFinite(rule.maxDepth))){
+      const error=Error('外壳部件的接触声明须限定最大重叠深度');
+      error.name='StudioAuditConfigurationError';
+      throw error;
+    }
     const result=window.StudioAudit.inspectGeometry(THREE,built.root,{...P.auditOptions,...opts,mode,progress,
-      layers:camera.layers,allowedContacts:opts.allowedContacts??P.allowedContacts,pins:opts.pins??currentPins});
+      layers:camera.layers,allowedContacts,pins:opts.pins??currentPins});
     return {...result,...annotations.audit(),hasErrors:window.StudioAudit.hasErrors(result)};
   }
-  function inspect(opts={}){
+  function captureState(){
+    return {mode,progress,yaw,pitch,zoom,targetY:target.y,targetZ:target.z,section,clean,
+      isolate:[...filters.isolate],hide:[...filters.hide],focus,shellMode,
+      shellOpacityScale:opacityScale(),shellOpacityOverride,preWorkShellMode};
+  }
+  function restoreState(snap,render=true){
+    ({mode,progress,yaw,pitch,zoom,preWorkShellMode}=snap);
+    target.y=snap.targetY;target.z=snap.targetZ;
+    setFocus(snap.focus);
+    if(shellSupported){
+      setShell(snap.shellMode);
+      shellOpacityOverride=snap.shellOpacityScale??null;
+    }
+    if(sectionSupported)setSection(snap.section);
+    setFilters(snap);
+    setClean(snap.clean);
+    try{
+      draw(render);
+    }finally{
+      shellOpacityOverride=snap.shellOpacityOverride;
+      updateMode();
+    }
+  }
+  function applyView(opts){
     const nextMode=opts.mode??mode;
     if(!Object.hasOwn(modeNames,nextMode))throw Error('未知视图模式 '+nextMode);
-    stop();studyUI?.release();
     if(opts.progress!==undefined)progress=clamp(opts.progress);
     else if(nextMode!==mode)progress=saved[nextMode];
     mode=nextMode;
     yaw=opts.yaw??yaw; pitch=opts.pitch??pitch; zoom=opts.zoom??zoom;
     if(opts.targetY!==undefined)target.y=opts.targetY??P.camera.target[1];
+    if(opts.targetZ!==undefined)target.z=opts.targetZ??P.camera.target[2];
+    if(opts.focus!==undefined)setFocus(opts.focus);
+    if(opts.shellMode!==undefined)setShell(opts.shellMode);
+    if(opts.shellOpacityScale!==undefined){
+      if(!shellSupported || !Number.isFinite(opts.shellOpacityScale) ||
+        opts.shellOpacityScale<0 || opts.shellOpacityScale>1)throw Error('外壳透明倍率无效');
+      shellOpacityOverride=opts.shellOpacityScale;
+    }
     if(sectionSupported&&typeof opts.section==='boolean'&&opts.section!==section)setSection(opts.section);
-    partFilter.set(opts);
-    const clean=opts.clean===true;
+    setFilters({...filters,...opts});
+    if(typeof opts.clean==='boolean')setClean(opts.clean);
+  }
+  function viewResult(){
+    return {mode,progress,yaw,pitch,zoom,targetY:target.y,targetZ:target.z,focus,clean,renderPath,
+      pins:currentPins,axes:window.studioAxes(camera),
+      ...(shellSupported?{shellMode:built.getShellMode(),shellOpacityScale:opacityScale(),shellParts:[...shellParts]}:{}),
+      ...(sectionSupported?{section}:{}),...partFilter.summary()};
+  }
+  function inspect(opts={}){
+    stop();studyUI?.release();
+    applyView(opts);
     if(clean && $('sources').open)$('sources').close();
-    document.body.classList.toggle('studio-clean',clean);
     updateMode();draw();
-    return {mode,progress,yaw,pitch,zoom,targetY:target.y,clean,pins:currentPins,axes:window.studioAxes(camera),
-      ...(sectionSupported?{section}:{}),...partFilter.summary(),...(opts.audit?{audit:audit()}: {})};
+    return {...viewResult(),...(opts.audit?{audit:audit()}: {})};
+  }
+  const meshMaterials=mesh=>Array.isArray(mesh.material)?mesh.material:[mesh.material];
+  function opaqueMesh(mesh){
+    const materials=meshMaterials(mesh), positions=mesh.geometry?.getAttribute('position');
+    return draws(mesh) && positions?.count>=3 && materials.length>0 && materials.every(mat=>
+      mat?.visible && mat.opacity===1 && !mat.transparent && !(mat.transmission>0));
+  }
+  function assertShellCoverage(){
+    if(!shellParts.length)return;
+    const measured=new Map(shellParts.map(id=>[id,[]]));
+    built.root.traverse(mesh=>{
+      if(!mesh.isMesh)return;
+      for(let node=mesh;node;node=node.parent)if(node.userData.auditIgnore===true)return;
+      measured.get(meshOwner(mesh))?.push(mesh);
+    });
+    for(const [id,meshes] of measured){
+      if(!meshes.length || meshes.some(mesh=>!opaqueMesh(mesh)))throw Error('外壳部件未以不透明网格参与采样：'+id);
+    }
+  }
+  function withSampling(opts,measure){
+    const snap=captureState();
+    try{
+      applyView({...opts,section:false,isolate:[],hide:[],focus:null,clean:snap.clean,
+        ...(shellSupported?{shellMode:'solid',shellOpacityScale:1}:{})});
+      return measure();
+    }finally{
+      restoreState(snap,false);
+    }
+  }
+  function sampleAudit(opts={},auditOptions={}){
+    return withSampling(opts,()=>{
+      draw(false);
+      assertShellCoverage();
+      const state=viewResult();
+      const visiblePinCount=[...$('studioPins').children].filter(marker=>
+        getComputedStyle(marker).visibility==='visible' && getComputedStyle(marker).display!=='none').length;
+      return {...state,visiblePinCount,...(auditOptions===false?{}:{audit:audit(auditOptions)})};
+    });
   }
   function inspectDriveConnection(spec){
     const objects=new Map();
@@ -318,41 +594,57 @@
       return {object,point:new THREE.Vector3(...point)};
     }
     const ends=spec.ends.map(({driver,joint})=>[anchor(driver),anchor(joint)]);
-    function visible(object){
-      for (let item=object;item;item=item.parent) if (!item.visible) return false;
-      let found=false;
-      object.traverseVisible(item=>{if (item.isMesh && camera.layers.test(item.layers)) found=true;});
-      return found;
-    }
-    inspect({mode:spec.mode,progress:spec.from,section:false,hide:[],isolate:[]});
     const steps=spec.to>spec.from?100:0;
-    let worst={distance:-1};
-    for (let index=0;index<=steps;index++){
-      const progress=steps ? spec.from+(spec.to-spec.from)*index/steps : spec.from;
-      built.pose(spec.mode,progress,camera);
-      built.root.updateWorldMatrix(true,true);
-      for (const [index,[driver,joint]] of ends.entries()){
-        if (!visible(driver.object)) throw Error('采样姿态下驱动件不可见：'+driver.object.name);
-        const a=driver.object.localToWorld(driver.point.clone());
-        const b=joint.object.localToWorld(joint.point.clone());
-        const distance=a.distanceTo(b);
-        if (!Number.isFinite(distance)) throw Error('杆端或铰点坐标无效');
-        if (distance>worst.distance) worst={distance,progress,end:index+1,driver:a.toArray(),joint:b.toArray()};
+    return withSampling({mode:spec.mode,progress:spec.from},()=>{
+      // Set up the current camera once, then sample poses without a render per step.
+      draw(false);
+      let worst={distance:-1};
+      for (let index=0;index<=steps;index++){
+        const at=steps ? spec.from+(spec.to-spec.from)*index/steps : spec.from;
+        poseModel(spec.mode,at);
+        built.root.updateWorldMatrix(true,true);
+        assertShellCoverage();
+        for (const [index,[driver,joint]] of ends.entries()){
+          const driverMeshes=driver.object.isMesh ? [driver.object] : [];
+          if(!driver.object.isMesh)driver.object.traverseVisible(mesh=>{if(draws(mesh))driverMeshes.push(mesh);});
+          if(!driverMeshes.length || driverMeshes.some(mesh=>!opaqueMesh(mesh)) ||
+              joint.object.isMesh && !opaqueMesh(joint.object))
+            throw Error('采样姿态下驱动件不可见或不透明网格缺失：'+driver.object.name);
+          const a=driver.object.localToWorld(driver.point.clone());
+          const b=joint.object.localToWorld(joint.point.clone());
+          const distance=a.distanceTo(b);
+          if (!Number.isFinite(distance)) throw Error('杆端或铰点坐标无效');
+          if (distance>worst.distance) worst={distance,progress:at,end:index+1,driver:a.toArray(),joint:b.toArray()};
+        }
       }
-    }
-    return {sampleCount:steps+1,worst};
+      return {sampleCount:steps+1,worst};
+    });
   }
   selectPart(P.parts[0].id);changeMode('whole');
-  new ResizeObserver(draw).observe(root);
+  new ResizeObserver(()=>draw()).observe(root);
   function inspectAssemblyRelation(spec){
-    partFilter.restore();
-    try {
-      return window.StudioAssembly.measure(THREE,built.root,(mode,progress)=>built.pose(mode,progress,camera),spec);
-    } finally {
-      draw();
-    }
+    return withSampling({mode:spec.mode,progress:spec.from},()=>{
+      draw(false);
+      return window.StudioAssembly.measure(THREE,built.root,(mode,at)=>{
+        poseModel(mode,at);
+        assertShellCoverage();
+        for(const id of spec.objects??[spec.part]){
+          const named=[], members=[];
+          built.root.traverse(mesh=>{
+            if(!mesh.isMesh)return;
+            if(mesh.name===id)named.push(mesh);
+            if(meshOwner(mesh)!==id)return;
+            for(let node=mesh;node;node=node.parent)if(!node.visible)return;
+            if(meshMaterials(mesh).some(mat=>mat?.visible && (!mat.transparent || mat.opacity>0)))members.push(mesh);
+          });
+          const meshes=spec.type==='radial-ribs' || !named.length ? members : named;
+          if(!meshes.length || meshes.some(mesh=>!opaqueMesh(mesh)))
+            throw Error('装配目标未以不透明网格参与采样：'+id);
+        }
+      },spec);
+    });
   }
   window.productStudio={duration:P.duration,renderAt,inspect,audit,inspectDriveConnection,inspectAssemblyRelation,
-    viewState:()=>({mode,progress})};
+    captureState,restoreState,sampleAudit,viewState:()=>({mode,progress})};
   if(film)renderAt(0).catch(error=>{window.productStudioError=error.message;});
 })();

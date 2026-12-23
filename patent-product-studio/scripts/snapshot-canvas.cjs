@@ -71,6 +71,9 @@ async function paint(page, command, data = {}) {
         : state.mode + ' · 进度 ' + format(state.progress * 100) + '%';
       const parts = ['隔离 ' + (state.isolate?.join('、') || '无'), ...(state.hide?.length ? ['隐藏 ' + state.hide.join('、')] : [])];
       if (typeof state.section === 'boolean') parts.push(state.section ? '剖视' : '完整');
+      if (state.shellMode) parts.push('外壳 '+({translucent:'透视',solid:'实体',hidden:'隐藏'}[state.shellMode]??state.shellMode));
+      if (state.targetZ) parts.push('中心 Z '+format(state.targetZ));
+      if (state.focus) parts.push('焦点 '+state.focus);
       return [angle, phase, parts.join(' · ')];
     }
     function axes(ctx, state, x, y) {

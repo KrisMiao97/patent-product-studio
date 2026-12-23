@@ -173,18 +173,35 @@ async function auditKeyframes(page,product,{final=false}={}) {
     const samples=[],issues=[];
     if (typeof studio?.inspect!=='function' || typeof studio?.audit!=='function')
       return {samples,issues,coverage:'unverified'};
-    const previous=studio.viewState?.();
+    const unified=typeof studio.sampleAudit==='function';
+    const previous=unified ? null : studio.viewState?.();
     try {
       for (const mode of modes) for (const progress of mode==='whole'?[0]:[0,.25,.5,.75,1]) {
-        const state=studio.inspect({mode,progress,section:false,hide:[],isolate:[]});
-        const result=studio.audit({strict:true,pins:state.pins});
+        const view={mode,progress,section:false,hide:[],isolate:[]};
+        let state,result;
+        if (unified) {
+          try {
+            state=studio.sampleAudit(view,{strict:true});
+            result=state.audit;
+          } catch (error) {
+            issues.push({mode,progress,type:'samplingFailed',detail:error.message});
+            samples.push({mode,progress,coverage:'unverified'});
+            continue;
+          }
+        } else {
+          state=studio.inspect(view);
+          result=studio.audit({strict:true,pins:state.pins});
+        }
         samples.push({mode,progress,coverage:result.coverage,geometryIssues:result.geometryIssues,
           intersections:result.intersections,boundedExemptionRatio:result.boundedExemptionRatio});
         for (const finding of result.geometryIssues??[]) {
           if (finding.severity==='error' || finding.type==='nonFinite' || finding.type==='falseCavity')
             issues.push({mode,progress,...finding});
         }
-        if (final) for (const hit of result.intersections??[]) issues.push({mode,progress,type:'intersection',...hit});
+        for (const hit of result.intersections??[]) {
+          if (final || hit.parts?.some(id=>state.shellParts?.includes(id)))
+            issues.push({mode,progress,type:'intersection',...hit});
+        }
       }
     } finally {
       if (previous) studio.inspect(previous);

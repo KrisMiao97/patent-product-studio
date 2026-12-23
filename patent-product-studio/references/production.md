@@ -19,19 +19,19 @@
 | camera | target 是观察中心，span 是相机可视高度的基准，yaw 和 pitch 为弧度。按实际场景调节展开后的居中和留白 |
 | modes、duration、chapters | 给观众的问题、总时长（秒）和每段镜头。每段写清从什么状态变成什么状态，第一段从 0 秒开始 |
 
-下面仅示范一条证据如何定位。以此结构为所选型号编写自己的数据。来源侧写 `{id:"pat",label:"US 7,849,784 B2",url:"https://patents.google.com/patent/US7849784B2/en#description"}`。部件陈述可写：
-
-```js
-{
-  status: "专利实施例",
-  text: "图中柱塞下移，液面上方的空气受压。",
-  refs: [{id: "pat", where: "图 2，附图标记 4、5、20 及相应实施例"}]
-}
-```
-
 在 build(T) 顶部定义 DIM，记录统一单位、世界上轴、前方和手性。外壳、转轴、通路和出口共享装配锚点。气流与零件挂在不同父组时，用 localToWorld 或 worldToLocal 转换一次，再核对起点、终点和方向。对转动件把局部坐标原点放在轴线上，对推杆、抽屉和活塞保留各自行程方向。先做初态和终态，再查中间帧是否穿模。必要时为产品单独建剖面、显隐外壳、受力或流向示意，用原理模式的同一个进度驱动；通用合页另附剖视演示。对多个自由度或传动关系，可用一个父级状态求各部件位置。真实拆卸与仅为展示而分离的动作在说明里写清楚。
 
 已有自制网页可以保留自己的外观和控件。视频模式用同一份模型，访问主页面并附上 `?film=1` 查询参数时公开 `window.productStudio = {duration, renderAt(seconds)}`。renderAt 应可跳到任意时刻；异步模型或字体载入后再设置该对象。返回 Promise 也可。请从可信的本地项目导出。
+
+## 棚拍外壳与导览
+
+新建单品默认启用 `studio: true`。缺省、`false` 或 `{enabled:false}` 沿用旧光照。棚拍离线生成软箱反射，失败时重建渲染器并回退。检查 `inspect().renderPath` 的 `studio`、`legacy` 或 `fallback`。用 `studio.shadows:false` 关投影，`shadowSize` 覆写交互 2048 或成片 1024。用 `ground:false` 关地面，或用 `ground:{offset,spread,shadowOpacity,contactOpacity}` 微调。
+
+仅在 `build(T)` 内调用 `StudioStage`，因为依据页也会加载 `product.js`。可用 `createStudioEnvironment(T,renderer)` 取得 `texture/dispose`，用 `makeCanvasTexture(T,w,h,draw,{colorSpace,repeat,anisotropy})`、`createCastMetalBumpTexture(T,{seed})` 生成贴图。材质用 `materialPreset(T,name,overrides)` 或 `createMaterialPresets(T,按名称覆写)`，名称为 `clearcoat`、`glass`、`castAluminum`、`machinedAlloy`、`chrome`、`copper`、`rubber`、`plastic`、`glossyPipe`。`setShadowFlags(group,cast,receive)` 跳过透明投影。
+
+`build(T)` 返回 `setShellMode/getShellMode` 即启用外壳按钮。可用 `StudioStage.createShellController(T,group,{initialMode,opacity})`，它另有 `setShellOpacityScale/getShellOpacityScale`、`shellParts` 及 `dispose`。也可自定义并用 `shellParts` 或 `getShellParts()` 登记部件 ID。按钮循环 `translucent → solid → hidden`，进入原理时默认透视，离开时恢复先前状态，文案可用 `shellLabels` 覆写。验收逐姿态检查登记外壳能以实体参与测量。
+
+`studies[].tier` 和 `parts[].group` 依声明的连续段分组，重复组名可以再次出现。观察点可选 `section`、`shellMode`、`focus`，视角为 `[yaw,pitch,zoom,targetY?,targetZ?]`。镜头支持 `targetZ`、`shellMode`、`focus`，模型可实现 `setFocus(id)`，传 `null` 清除。截图用 `--shell-mode`、`--target-z`、`--focus`，批量 JSON 键为 `shellMode`、`targetZ`、`focus`。隐藏外壳、剖视或过滤后的截图审计标为 `view-subset`。
 
 ## 通用单产品如何共用技术结论和阅读清单
 
@@ -76,7 +76,7 @@ readings:[{number:'US12721362B2',source:'inlet',date:'2026-11-20',depth:'定向�
 
 每张图片入镜前打开核对图面印刷图号、引线编号和观察方向。保留可读的原号与相邻结构。文件名可用文献号和经实读核对的图号，禁止按抓取顺序猜测。用 1600×900 成片看原号能否读清，必要时裁剪原图并附原页定位。
 
-通用单品的 pitch、zoom、targetY 可写标量或 [起点,终点]。缺字段时回到默认值。未声明 cut: true 时，先从上一镜终点缓动进入本镜起点，yaw 按最短圆弧插值。相邻同模式的进度若向后跳，或镜头自身从大进度走向小进度，必须注明 rewind: true。跨模式或换剖切默认淡出再淡入，可写 transition 交代回装或换面缘由。需要硬切时用 cut: true 并写明方位。section 默认为 false，开启时需要模型支持剖切。附图按绝对时间淡入淡出，拖回相同时间会得到相同画面。
+单品镜头的 `pitch`、`zoom`、`targetY`、`targetZ` 支持标量或起止值，缺省回到默认。用 `cut:true` 硬切，否则从上一镜缓动并沿最短圆弧转向。动作进度倒退须写 `rewind:true`。跨模式转场淡出再淡入，`transition` 可交代换面或回装。`section` 默认关闭，开启须有模型支持。附图按绝对时间淡入淡出。
 
 ## 可运行环境
 
@@ -84,7 +84,7 @@ readings:[{number:'US12721362B2',source:'inlet',date:'2026-11-20',depth:'定向�
 - 导出器适配 Node.js 18+、Playwright 的 Chromium 浏览器和提供 libx264 的 FFmpeg。若已安装，可从项目工作目录启动，或用 `PLAYWRIGHT_MODULE` 指向该模块的绝对路径、`CHROMIUM` 指向 Chrome/Chromium 可执行文件、`FFMPEG` 指向 ffmpeg 可执行文件。Playwright 自带的 Chromium 已安装时可省略 CHROMIUM。
 - 输出目录应已存在并支持同卷硬链接。目标采用新文件名，编码和整片解码通过后才提交成品；已有文件会保留。网页和教学资料可在缺少视频工具时单独使用。
 
-交付范围沿用用户的选择。复用已有 Playwright 和 Chromium / Chrome / Edge，实际启动并检查 WebGL。FFmpeg 自动从 PATH、常见安装位置依次核验编解码能力。显式设置 `FFMPEG` 时只核验指定项。未经用户同意，禁止自动下载 Chromium。
+复用已有 Playwright 和浏览器并检查 WebGL。自动探测从 PATH 至常见安装目录核验 FFmpeg 编解码能力。显式设置 `FFMPEG` 时只查指定项。未经同意禁止下载 Chromium。
 
 | 可用环境 | 可运行的检查 | 交付口径 |
 | --- | --- | --- |

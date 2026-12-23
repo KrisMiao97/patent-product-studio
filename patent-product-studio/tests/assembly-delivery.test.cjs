@@ -3,7 +3,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const test=require('node:test');
 const T=require('../templates/shared/lib/three.min.js');
-const {assemblySpecs,deliveryDecision,validVisualReview}=require('../scripts/assembly-delivery.cjs');
+const {assemblySpecs,auditKeyframes,checkAssembly,deliveryDecision,validVisualReview}=require('../scripts/assembly-delivery.cjs');
 
 const context={window:{}};
 vm.runInNewContext(fs.readFileSync(require.resolve('../templates/shared/assembly-checks.js'),'utf8'),context);
@@ -109,6 +109,29 @@ test('滑块标注按部件 ID 归属',()=>{
   assert.deepEqual(pinOwnerIssue(pin.slice(0,2)),{
     type:'pinUnbound',label:'滑块',severity:'warning',detail:'标注缺少部件 ID，未检查锚点漂移'
   });
+});
+
+test('几何分镜沿用旧页面诊断，新入口的缺测和外壳穿模严格失败',async ()=>{
+  const evaluate=productStudio=>({evaluate:(fn,arg)=>Promise.resolve(
+    vm.runInNewContext('('+fn.toString()+')(arg)',{window:{productStudio},arg}))});
+  const missing=evaluate({duration:1,renderAt(){}});
+  assert.equal((await auditKeyframes(missing,{})).coverage,'unverified');
+  assert.match((await checkAssembly(missing,[spec])).issues[0],/缺少装配测量接口/);
+  const inspected=[];
+  const result={coverage:'tagged-parts',boundedExemptionRatio:0,geometryIssues:[],intersections:[]};
+  const previous={mode:'work',progress:.7};
+  const legacy=evaluate({viewState:()=>previous,inspect(view){inspected.push(view);return {pins:[]};},audit:()=>result});
+  assert.equal((await auditKeyframes(legacy,{})).coverage,'passed');
+  assert.equal(inspected[0].section,false);
+  assert.equal(inspected.at(-1),previous);
+  const shell=evaluate({inspect(){throw Error('逆向走到旧接口');},audit(){},sampleAudit({mode}){
+    if (mode==='work') throw Error('外壳没有实体');
+    return {shellParts:['skin'],audit:{...result,intersections:[{parts:['skin','drive']}]}};
+  }});
+  const tested=await auditKeyframes(shell,{modes:{work:true}});
+  assert.equal(tested.issues[0].type,'intersection');
+  assert.equal(tested.issues[1].type,'samplingFailed');
+  assert.equal(tested.coverage,'unverified');
 });
 
 test('滑块在工作进度 0.5 丢失部件归属时，普通诊断警告、最终验收失败',()=>{

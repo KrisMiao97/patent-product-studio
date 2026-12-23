@@ -38,6 +38,22 @@ body.studio-clean #scene{inset:0}
 
 #studioSection{width:auto;padding-inline:9px;font-size:12px}
 #studioSection[aria-pressed=true]{background:var(--dark);color:white}
+#studioShell{width:auto;padding-inline:9px;font-size:12px;color:var(--dark);white-space:nowrap}
+#studioShell[aria-pressed=true]{background:var(--dark);color:var(--paper)}
+.studyTiered .studyNav,#parts.partsTiered{flex-direction:column;gap:8px}
+.studyTierGroup,.partTierGroup{min-width:0;border-inline-start:2px solid var(--line);padding-inline-start:8px}
+.studyTierGroup,.partTierBtns{display:flex;flex-wrap:wrap;gap:5px}
+.studyTierLabel,.partTierLabel{font-size:12px;font-weight:650;color:var(--orange)}
+.studyTierLabel{flex-basis:100%}
+.partTierLabel{margin-bottom:4px}
+@media(max-width:550px){
+  .starter .bar{gap:8px;white-space:nowrap}
+  .starter .bar-sub{overflow:hidden;text-overflow:ellipsis;padding-inline-start:8px}
+  .starter .identity,.starter .sourcebtn{flex:none}
+  .starter .viewtools{max-width:calc(100% - 16px);bottom:42px}
+  .starter .stageFoot,.starter .readStudy{bottom:8px}
+  .starter #evidenceLink{flex:none}
+}
 #studioPins{position:absolute;inset:0;z-index:1;pointer-events:none;overflow:hidden}
 #studioPins .marker{position:absolute;display:flex;align-items:center;white-space:nowrap;font-size:11px;line-height:1.2}
 #studioPins .marker i{width:6px;height:6px;border:1px solid #fff;border-radius:50%;background:#426855;flex:none}
