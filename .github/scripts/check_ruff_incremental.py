@@ -67,9 +67,10 @@ def main():
 
     failed = False
     for path, lines in changed_lines(base, head):
-        messages = set(diagnostics(path, None, "--select", "E9,F63,F7,F82"))
+        messages = set(diagnostics(path, None, "--target-version", "py39", "--select", "E9,F63,F7,F82"))
         if lines is None or lines:
-            messages.update(diagnostics(path, lines, "--extend-select", "I001"))
+            messages.update(diagnostics(path, lines, "--target-version", "py39",
+                                        "--extend-select", "I001", "--ignore", "FA100"))
         for message in sorted(messages):
             print(message)
         failed |= bool(messages)
