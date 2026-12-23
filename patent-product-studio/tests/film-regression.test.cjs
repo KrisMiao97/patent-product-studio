@@ -409,14 +409,40 @@ test('棚拍短片完整编码和解码，非空 shots 通过真实模型边距�
           const otherLayer=new T.Mesh(new T.BoxGeometry(150,150,150),empty.material);
           otherLayer.position.set(-6000,-5000,-4000);
           otherLayer.layers.set(3);
-          result.root.add(empty,otherLayer);
+          const zero=new T.Mesh(new T.BoxGeometry(2,2,2),empty.material);
+          zero.position.set(8000,-9000,-5000);
+          zero.scale.setScalar(0);
+          result.root.add(empty,otherLayer,zero);
         }
         return result;
       };
+      if(new URLSearchParams(location.search).has('film')){
+        const Renderer=THREE.WebGLRenderer;
+        let rendered;
+        THREE.WebGLRenderer=class extends Renderer {
+          constructor(...options){
+            super(...options);
+            const draw=this.render;
+            this.render=(scene,camera)=>{
+              draw.call(this,scene,camera);
+              if(this.domElement.isConnected)rendered={renderer:this,scene};
+            };
+          }
+        };
+        Object.defineProperty(window,'productStudio',{configurable:true,set(api){
+          Object.defineProperty(window,'productStudio',{value:api,configurable:true,writable:true});
+          const state=api.inspect();
+          let shadow;
+          rendered.scene.traverse(object=>{if(object.isDirectionalLight && object.castShadow)shadow=object.shadow;});
+          if(state.renderPath!=='studio' || !rendered.renderer.shadowMap.enabled ||
+            shadow?.map?.width!==1024 || shadow?.map?.height!==1024)throw Error('导片未使用预期的棚拍阴影');
+        }});
+      }
     }
   `);
   const manifestFile=path.join(fixture.directory,'delivery.json');
-  const manifest=JSON.parse(await fs.readFile(manifestFile,'utf8'));
+  const manifest={...JSON.parse(await fs.readFile(manifestFile,'utf8')),
+    evidence:[{file:'index.html',goal:'验证合页部件入镜',source:'首镜',result:'登记三件合页部件的画幅检查'}]};
   await fs.writeFile(manifestFile,JSON.stringify({...manifest,shots:[shot]}));
   const movie=path.join(fixture.directory,'棚拍.mp4');
   const width=768,height=432,fps=4;
@@ -487,6 +513,27 @@ test('棚拍短片完整编码和解码，非空 shots 通过真实模型边距�
     assert.equal(bad.issues[0].code,'shot-outside-margin');
     assert.equal(bad.shots[0].violations,4);
   } finally { await browser.close(); }
+  const viewer=path.join(fixture.directory,'viewer.js');
+  await fs.appendFile(viewer,
+    '\nwindow.productStudio={duration:productStudio.duration,renderAt:productStudio.renderAt};delete window.PRODUCT;\n');
+  const verifier=path.join(root,'scripts/verify_delivery.cjs');
+  const output=path.join(temp,'legacy-film');
+  const legacy=JSON.parse(execFileSync(process.execPath,[verifier,fixture.entry,output],
+    {timeout:45000,stdio:['ignore','pipe','pipe']}));
+  assert.equal(legacy.layers.web.status,'unverified');
+  assert.equal(legacy.layers.web.reason,'legacy-no-inspect');
+  assert.equal(legacy.layers.film.status,'passed');
+  assert.equal(legacy.clips[0].chapterCount,0);
+  assert.equal(legacy.clips[0].checks.shots[0].frames,4);
+  assert.deepEqual(legacy.clips[0].checks.issues,[]);
+  const invalid=path.join(temp,'legacy-film-bad');
+  await fs.writeFile(manifestFile,JSON.stringify({...manifest,shots:[{...shot,margin:width}]}));
+  assert.throws(()=>execFileSync(process.execPath,[verifier,fixture.entry,invalid],{timeout:45000,stdio:['ignore','pipe','pipe']}),
+    error=>{
+      const report=JSON.parse(error.stdout);
+      return error.status===2 && report.layers.web.status==='unverified' &&
+        report.layers.visual.status==='failed' && report.clips[0].checks.issues[0].code==='shot-outside-margin';
+    });
 });
 
 test('截图每镜恢复爱乐压动态观察中心，默认单品拒绝非空焦点',async t=>{
@@ -560,6 +607,7 @@ test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜�
           shell.setShellOpacityScale(mode==='explode' && progress===1 ? 0 : 1);
           const faces=window.fixtureFaces;
           front.visible=Boolean(faces);
+          front.scale.setScalar(faces==='zero'?0:1);
           front.geometry=faces==='partial'?partial:standard;
           standard.setDrawRange(0,faces==='masked'?6:Infinity);
           front.material=faces==='masked'?[clear,solid]:faces==='sparse'?[solid,undefined]:
@@ -585,6 +633,29 @@ test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜�
     const hit=()=>scene.click({position:{x:box.width/2,y:box.height/2}});
     const selected=()=>page.locator('#parts button.part[aria-pressed="true"]').getAttribute('data-id');
     const inspect=options=>page.evaluate(options=>productStudio.inspect(options),options);
+    const helpers=await page.evaluate(()=>{
+      const group=new THREE.Group();
+      const positions=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3(1,0,0)]);
+      const line=new THREE.Line(positions,new THREE.LineBasicMaterial());
+      const points=new THREE.Points(positions,new THREE.PointsMaterial());
+      const sprite=new THREE.Sprite(new THREE.SpriteMaterial());
+      [line,points,sprite].forEach((object,index)=>{object.userData.part='primitive-'+index;group.add(object);});
+      const filter=studioPartFilter(group);
+      const visible=Object.values(filter.summary().parts);
+      group.scale.setScalar(0);
+      const zero=Object.values(filter.summary().parts);
+      const instanced=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshBasicMaterial(),2);
+      instanced.setMatrixAt(0,new THREE.Matrix4().makeScale(0,0,0));
+      instanced.setMatrixAt(1,new THREE.Matrix4().makeTranslation(5,0,0));
+      const slots=new Set();
+      let minX=Infinity;
+      studioDrawing.visitTriangles(instanced,studioDrawing.description(instanced),(a,b,c,_mat,_ia,_ib,_ic,slot)=>{
+        slots.add(slot);
+        minX=Math.min(minX,a.x,b.x,c.x);
+      });
+      return {visible,zero,slots:[...slots],minX};
+    });
+    assert.deepEqual(helpers,{visible:[true,true,true],zero:[false,false,false],slots:[1],minX:4.5});
     assert.equal((await inspect({shellMode:'solid'})).parts.pin,true);
     await hit();
     assert.equal(await selected(),'pin');
@@ -615,7 +686,7 @@ test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜�
     assert.equal((await inspect({mode:'whole',shellMode:'hidden'})).parts.moving,true);
     await hit();
     assert.equal(await selected(),'moving');
-    for(const mode of ['masked','null','undefined']){
+    for(const mode of ['masked','null','undefined','zero']){
       await faces('sparse');
       await inspect({});
       await hit();
@@ -628,6 +699,8 @@ test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜�
     const original=await fs.readFile(fixture.product,'utf8');
     const frontShot={...shot,parts:['moving']};
     await fs.writeFile(fixture.product,original+"\nwindow.fixtureFaces='masked';\n");
+    await assert.rejects(checkShots(browser,fixture.entry,'single',product.chapters,timing,[frontShot]),/找到全部关键件/);
+    await fs.writeFile(fixture.product,original+"\nwindow.fixtureFaces='zero';\n");
     await assert.rejects(checkShots(browser,fixture.entry,'single',product.chapters,timing,[frontShot]),/找到全部关键件/);
     await fs.writeFile(fixture.product,original+"\nwindow.fixtureFaces='partial';\n");
     const partial=await checkShots(browser,fixture.entry,'single',product.chapters,timing,[frontShot]);

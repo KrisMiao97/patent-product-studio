@@ -37,8 +37,8 @@ window.mountStudies = function (host, studies, applyPose) {
   }
   function show(index, move) {
     const item = studies[index];
-    current = index; read.hidden = false;
     if (move) applyPose(item);
+    current = index; read.hidden = false;
     revisit.hidden = true;
     buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(index === i)));
     card.replaceChildren();

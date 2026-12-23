@@ -46,17 +46,15 @@ async function observeRenderer(page) {
           id=object.userData.part || id;
           if (object.isMesh && Object.hasOwn(bounds,id) && camera.layers.test(object.layers)) {
             const drawing=window.studioDrawing.description(object);
-            const transform=new THREE.Matrix4().multiplyMatrices(viewProjection,object.matrixWorld);
             const point=new THREE.Vector3();
             const box=bounds[id];
             function project(vertex) {
-              point.copy(vertex).applyMatrix4(transform);
+              point.copy(vertex).applyMatrix4(viewProjection);
               const x=(point.x+1)*rect.width/2, y=(1-point.y)*rect.height/2;
               box[0]=Math.min(box[0],x); box[1]=Math.min(box[1],y);
               box[2]=Math.max(box[2],x); box[3]=Math.max(box[3],y);
             }
             window.studioDrawing.visitTriangles(object,drawing,(a,b,c)=>{
-              if (object.isInstancedMesh) throw Error('实例化关键件需提供非实例的拍摄检查对象：'+id);
               project(a);project(b);project(c);
             });
           }

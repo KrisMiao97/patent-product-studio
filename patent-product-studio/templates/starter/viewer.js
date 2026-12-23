@@ -127,6 +127,7 @@
     partFilter.set(filters);
   }
   const shellSupported=typeof built.setShellMode==='function' && typeof built.getShellMode==='function';
+  const opacitySupported=shellSupported && typeof built.setShellOpacityScale==='function';
   const focusSupported=typeof built.setFocus==='function';
   const initialShellMode=shellSupported ? built.getShellMode() : undefined;
   const shellParts=shellSupported ? [...new Set(built.getShellParts?.()??built.shellParts??[])] : [];
@@ -155,10 +156,9 @@
     shellButton.hidden=false;
     syncShell();
     shellButton.onclick=()=>{
-      invalidateRender();
-      studyUI?.release();
-      setShell(shellModes[(shellModes.indexOf(shellMode)+1)%shellModes.length]);
-      draw();
+      const next=shellModes[(shellModes.indexOf(shellMode)+1)%shellModes.length];
+      viewTransaction({shellMode:next},()=>setShell(next));
+      beginInteraction();
     };
   }
   const annotations=window.StudioPins.create($('studioPins'),root);
@@ -179,7 +179,11 @@
   if(sectionSupported){
     if(sectionButton){
       sectionButton.hidden=false;
-      sectionButton.onclick=()=>{invalidateRender();setSection(!section);draw();};
+      sectionButton.onclick=()=>{
+        const next=!section;
+        viewTransaction({section:next},()=>setSection(next));
+        beginInteraction();
+      };
     }
     setSection(false);
   }
@@ -230,16 +234,21 @@
     document.body.classList.toggle('studio-clean',clean);
   }
   function opacityScale(){
-    return shellSupported ? built.getShellOpacityScale?.()??shellOpacityOverride??1 : undefined;
+    if(!shellSupported)return undefined;
+    const scale=built.getShellOpacityScale?.()??shellOpacityOverride??1;
+    if(!validOpacityScale(scale))throw Error('模型未提供有效的外壳透明倍率控制');
+    return scale;
+  }
+  function validOpacityScale(scale){
+    return Number.isFinite(scale) && scale>=0 && scale<=1 && (opacitySupported || scale===1);
   }
   function poseModel(nextMode,at){
     partFilter.restore();
     const frame=built.pose(nextMode,at,camera);
     if(shellSupported){
-      const scale=built.getShellOpacityScale?.();
+      const scale=opacityScale();
       built.setShellMode(shellMode);
-      if(scale!==undefined || shellOpacityOverride!==null)
-        built.setShellOpacityScale?.(shellOpacityOverride??scale);
+      if(opacitySupported)built.setShellOpacityScale(shellOpacityOverride??scale);
     }
     if(customSection)built.setSection(section);
     if(section && sectionPlane)sectionPlane.applyTo(built.root);
@@ -420,7 +429,7 @@
       if(next===undefined)next=entering?'translucent':leaving?preWorkShellMode??undefined:undefined;
       if(leaving)preWorkShellMode=null;
       shellOpacityOverride=null;
-      built.setShellOpacityScale?.(1);
+      if(opacitySupported)built.setShellOpacityScale(1);
     }
     if(next!==undefined)setShell(next);
     mode=name;
@@ -431,17 +440,27 @@
     studyUI?.release();
   }
   function changeMode(name,item){
-    beginInteraction();target.fromArray(P.camera.target);setFocus(item?.focus??null);
-    transitionMode(name,item?.shellMode,true);
-    progress=item ? (saved[mode]=item.at) : saved[mode];
+    const [nextYaw,nextPitch,nextZoom,targetY,targetZ]=item?.view??[];
+    const opts={mode:name,focus:item?.focus??null,shellMode:item?.shellMode,progress:item?.at,
+      yaw:nextYaw,pitch:nextPitch,zoom:nextZoom,targetY,targetZ,section:item?.section};
+    viewTransaction(opts,()=>{
+      target.fromArray(P.camera.target);
+      setFocus(opts.focus);
+      transitionMode(name,opts.shellMode,true);
+      progress=item ? opts.progress : saved[mode];
+      if(item){
+        yaw=opts.yaw;pitch=opts.pitch;zoom=opts.zoom;
+        target.y=opts.targetY??P.camera.target[1];
+        target.z=opts.targetZ??P.camera.target[2];
+        if(opts.section!==undefined)setSection(opts.section);
+      }
+    });
+    beginInteraction();
     if(item){
-      [yaw,pitch,zoom]=item.view;
-      target.y=item.view[3]??P.camera.target[1];
-      target.z=item.view[4]??P.camera.target[2];
-      if(sectionSupported && typeof item.section==='boolean')setSection(item.section);
+      saved[mode]=progress;
       selectPart(item.part);
     }
-    updateMode();draw();
+    updateMode();
   }
   function tick(now){
     if(!playing)return;const dt=clamp((now-last)/1000,0,.1);last=now;
@@ -466,8 +485,7 @@
     ray.layers.mask=camera.layers.mask;
     ray.setFromCamera({x:(e.clientX-rect.left)/rect.width*2-1,y:1-(e.clientY-rect.top)/rect.height*2},camera);
     const drawing=window.studioDrawing;
-    const world=new THREE.Matrix4(), instance=new THREE.Matrix4(), inverse=new THREE.Matrix4();
-    const local=new THREE.Ray(), point=new THREE.Vector3();
+    const point=new THREE.Vector3();
     let nearest=Infinity, part=null;
     function consider(object,id,distance){
       if(distance<nearest && visibleHierarchy(object)){nearest=distance;part=id;}
@@ -482,18 +500,14 @@
       const geometry=drawing.description(object);
       if(!geometry?.ranges.length)return;
       // Intersect the same submitted faces as composition and visibility checks, including sparse material arrays.
-      const count=object.isInstancedMesh?object.count:1;
-      for(let slot=0;slot<count;slot++){
-        world.copy(object.matrixWorld);
-        if(object.isInstancedMesh){object.getMatrixAt(slot,instance);world.multiply(instance);}
-        if(!stableAffine(world))continue;
-        local.copy(ray.ray).applyMatrix4(inverse.copy(world).invert());
-        drawing.visitTriangles(object,geometry,(a,b,c,material)=>{
-          const hit=material.side===THREE.BackSide ? local.intersectTriangle(c,b,a,true,point) :
-            local.intersectTriangle(a,b,c,material.side!==THREE.DoubleSide,point);
-          if(hit)consider(object,id,point.applyMatrix4(world).distanceTo(ray.ray.origin));
-        });
-      }
+      object.updateWorldMatrix(true,false);
+      const mirrored=object.matrixWorld.determinant()<0;
+      drawing.visitTriangles(object,geometry,(a,b,c,material)=>{
+        const reverse=(material.side===THREE.BackSide)!==mirrored;
+        const hit=reverse ? ray.ray.intersectTriangle(c,b,a,material.side!==THREE.DoubleSide,point) :
+          ray.ray.intersectTriangle(a,b,c,material.side!==THREE.DoubleSide,point);
+        if(hit)consider(object,id,point.distanceTo(ray.ray.origin));
+      });
     });
     if(part!==null){invalidateRender();selectPart(part);}
   };
@@ -570,7 +584,7 @@
     setFocus(c.focus??null);
     transitionMode(frame.mode,shellSupported?c.shellMode??initialShellMode:undefined,false);
     if(shellSupported){
-      built.setShellOpacityScale?.(1);
+      if(opacitySupported)built.setShellOpacityScale(1);
       shellOpacityOverride=null;
       preWorkShellMode=mode==='work'?initialShellMode:null;
     }
@@ -632,6 +646,9 @@
     }
   }
   function restoreState(snap){
+    validateView(snap);
+    if(snap.shellOpacityOverride!=null && !validOpacityScale(snap.shellOpacityOverride))
+      throw Error('视图参数 shellOpacityOverride 无效');
     beginInteraction();
     restoreView(snap);
   }
@@ -671,26 +688,29 @@
     const parts=value=>Array.isArray(value) && value.every(id=>typeof id==='string' && id.trim());
     const validators={progress:unit,yaw:Number.isFinite,pitch:Number.isFinite,
       zoom:value=>Number.isFinite(value) && value>0,targetY:nullable,targetZ:nullable,
-      shellOpacityScale:value=>shellSupported && unit(value),
+      shellOpacityScale:value=>shellSupported && validOpacityScale(value),
       section:value=>value===false || value===true && sectionSupported,
       clean:value=>typeof value==='boolean',isolate:parts,hide:parts};
     for(const [key,valid] of Object.entries(validators)){
       if(opts[key]!==undefined && !valid(opts[key]))throw Error('视图参数 '+key+' 无效');
     }
   }
-  function inspect(opts={}){
+  function viewTransaction(opts,apply,read){
     validateView(opts);
     const state=captureState();
-    let result;
     try{
-      applyView(opts,true);
+      apply();
       draw();
-      result={...viewResult(),...(opts.audit?{audit:audit()}: {})};
+      return read?.();
     }catch(error){
       try{restoreView(state);}
       catch(rollback){throw new AggregateError([error,rollback],error.message+'，且视图恢复失败：'+rollback.message);}
       throw error;
     }
+  }
+  function inspect(opts={}){
+    const result=viewTransaction(opts,()=>applyView(opts,true),()=>
+      ({...viewResult(),...(opts.audit?{audit:audit()}: {})}));
     beginInteraction();
     if(clean && $('sources').open)$('sources').close();
     updateMode();
@@ -714,7 +734,13 @@
       const vertex=drawing.vertexIndex(complete,i);
       if(!Number.isInteger(vertex) || vertex<0 || vertex>=position.count)return false;
     }
-    return drawing.visitTriangles(mesh,complete,()=>true);
+    const count=mesh.isInstancedMesh?mesh.count:1;
+    const coveredVertices=Array.from({length:count},()=>new Uint8Array(position.count));
+    drawing.visitTriangles(mesh,complete,(_a,_b,_c,_material,ia,ib,ic,slot)=>{
+      const hits=coveredVertices[slot];
+      hits[ia]=hits[ib]=hits[ic]=1;
+    });
+    return coveredVertices.every(hits=>hits.every(Boolean));
   }
   function assertShellCoverage(){
     if(!shellParts.length)return;
@@ -802,7 +828,8 @@
       return window.StudioAssembly.measure(THREE,built.root,(mode,at)=>{
         poseModel(mode,at);
         assertShellCoverage();
-        for(const id of spec.objects??[spec.part]){
+        const radial=spec.type==='radial-ribs';
+        for(const id of radial?[spec.part]:spec.objects){
           const named=[], members=[];
           built.root.traverse(mesh=>{
             if(!mesh.isMesh)return;
@@ -810,7 +837,7 @@
             if(meshOwner(mesh)!==id)return;
             if(visibleHierarchy(mesh))members.push(mesh);
           });
-          const meshes=spec.type==='radial-ribs' || !named.length ? members : named;
+          const meshes=radial || !named.length ? members : named;
           if(!meshes.length || meshes.some(mesh=>!opaqueMesh(mesh)))
             throw Error('装配目标未以不透明网格参与采样：'+id);
         }

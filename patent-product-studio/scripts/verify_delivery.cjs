@@ -255,7 +255,7 @@ async function inspectPage(browser,entryPage,members,entries) {
     const project=await page.evaluate(()=>{
       const product=window.PRODUCT, compare=window.PRODUCT_COMPARISON, api=window.productStudio;
       const canInspect=typeof api.inspect==='function';
-      return {duration:api.duration, canInspect,
+      return {duration:api.duration, canInspect, canRender:typeof api.renderAt==='function',
         studies:!canInspect ? null : product ? (product.studies?.length??0) : (window.pressStudies?.length??null),
         chapters:product?.chapters??api.chapters??[], comparison:compare?.experiments?.map(item=>({id:item.id,chapters:item.phases})),
         registered:Object.entries(window.productFilms??{}),
@@ -564,7 +564,7 @@ async function verify(entryPage, output, options) {
           const comparison=runtime?.project.comparison?.find(item=>item.id===key);
           const chapters=comparison?.chapters??runtime?.project.chapters??product?.chapters??[];
           const duration=runtime?.project.duration??product?.duration;
-          if (runtime || chapters.length) checkTimeline(chapters,duration);
+          if (runtime?.project.canInspect || chapters.length) checkTimeline(chapters,duration);
           const result=extractFrames(ff.executable,path.join(directory,name),chapters,duration);
           if (!ff.ok) throw Error('显式 FFmpeg（'+ff.executable+'）未通过 H.264 解码能力检查：'+ff.detail);
           stats.clips.push({key,filename:name,fps:result.fps,duration:result.duration,frames:result.frameCount,
@@ -573,17 +573,19 @@ async function verify(entryPage, output, options) {
       }
       layers.film={status:filmIssues.length?'failed':'passed',issues:filmIssues};
     }
-    if (runtime && layers.web.status==='passed') {
+    const legacyFilm=layers.web.reason==='legacy-no-inspect' && runtime?.project.canRender;
+    if (runtime && (layers.web.status==='passed' || legacyFilm)) {
       const shotIssues=[];
       for (const clip of stats.clips) {
         try {
           const {project}=runtime;
           const chapters=project.comparison?.find(item=>item.id===clip.key)?.chapters??project.chapters;
+          const selected=Array.isArray(specs) ? (clip.key==='single'?specs:undefined) : specs?.[clip.key];
+          if (legacyFilm && (selected===undefined || Array.isArray(selected) && !selected.length)) continue;
           const clipDir=path.join(stage,clip.key??'unregistered');
           await fs.mkdir(clipDir);
           const timing={...clip,frameCount:clip.frames};
-          clip.checks=(strict || checksPath || manifest) ? await checkShots(browser,entryPage,clip.key,chapters,timing,
-            Array.isArray(specs) ? (clip.key==='single'?specs:undefined) : specs?.[clip.key]) :
+          clip.checks=(strict || checksPath || manifest) ? await checkShots(browser,entryPage,clip.key,chapters,timing,selected) :
             {shots:[],transitions:[],issues:[]};
           shotIssues.push(...clip.checks.issues);
           let frames;

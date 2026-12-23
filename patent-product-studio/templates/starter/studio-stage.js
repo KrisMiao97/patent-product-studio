@@ -197,24 +197,15 @@
   }
 
   function modelBounds(T, root, camera) {
-    const box = new T.Box3(), point = new T.Vector3();
-    const world = new T.Matrix4(), instance = new T.Matrix4();
+    const box = new T.Box3();
     const drawing = window.studioDrawing;
     function visit(object) {
       if (object.visible!==true || object.userData.auditIgnore === true) return;
       if (object.isMesh && camera.layers.test(object.layers)) {
         const geometry=drawing.description(object);
-        const count=geometry ? object.isInstancedMesh ? object.count : 1 : 0;
-        for(let slot=0;slot<count;slot++){
-          world.copy(object.matrixWorld);
-          if(object.isInstancedMesh){object.getMatrixAt(slot,instance);world.multiply(instance);}
-          if(!world.elements.every(Number.isFinite))continue;
-          drawing.visitTriangles(object,geometry,(a,b,c)=>{
-            box.expandByPoint(point.copy(a).applyMatrix4(world));
-            box.expandByPoint(point.copy(b).applyMatrix4(world));
-            box.expandByPoint(point.copy(c).applyMatrix4(world));
-          });
-        }
+        drawing.visitTriangles(object,geometry,(a,b,c)=>{
+          box.expandByPoint(a);box.expandByPoint(b);box.expandByPoint(c);
+        });
       }
       object.children.forEach(visit);
     }

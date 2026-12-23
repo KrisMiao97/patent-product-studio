@@ -161,6 +161,11 @@ test('装配与驱动验收要求规定样本数和完整的有限度量',async 
   const ribResult={sampleCount:1,firstFailure:null,last:{ok:true,centerCounts:[1]}};
   assert.equal((await checkAssembly(response(ribResult),[ribs])).issues.length,0);
   assert.match((await checkAssembly(response({...ribResult,last:{ok:true,centerCounts:[NaN]}}),[ribs])).issues[0],/缺少/);
+  const radialOnly={...ribs,part:'ribs',angleTolerance:5};
+  delete radialOnly.objects;
+  assert.deepEqual(assemblySpecs({assemblyRelations:[radialOnly]}).issues,[]);
+  assert.match(assemblySpecs({assemblyRelations:[{...radialOnly,objects:[]}]}).issues[0],/装配关系声明无效/);
+  const advancing={ok:true,overlap:0,remaining:0,clearance:null,movedSideways:0,exited:true};
   for(const [rule,invalid] of [
     [spec,{...contact,worstGap:1}],
     [spec,{...contact,last:{ok:true,gap:-1,projectedContact:true}}],
@@ -168,6 +173,13 @@ test('装配与驱动验收要求规定样本数和完整的有限度量',async 
     [axial,{...exit,last:{...exit.last,remaining:1}}],
     [axial,{...exit,last:{...exit.last,exited:false}}],
     [axial,{...exit,last:{...exit.last,overlap:.01,clearance:.05}}],
+    [axial,{...exit,last:{...advancing,overlap:1,clearance:.1}}],
+    [axial,{...exit,last:{...advancing,overlap:.5,remaining:1,clearance:.1,exited:false}}],
+    [axial,{...exit,last:{...advancing,issue:'终态并未退出'}}],
+    [axial,{...exit,last:{...advancing,overlap:-1}}],
+    [axial,{...exit,firstFailure:{...advancing,ok:false,overlap:1,clearance:.1,progress:.5,issue:'失败'}}],
+    [axial,{...exit,firstFailure:{...advancing,ok:false,progress:.5}}],
+    [axial,{...exit,firstFailure:{...advancing,ok:true,progress:.5,issue:'失败'}}],
     [ribs,{...ribResult,last:{ok:true,centerCounts:[0]}}],
     [ribs,{...ribResult,last:{ok:true,centerCounts:Array(1)}}],
     [ribs,{...ribResult,last:{ok:false,centerCounts:[1],code:'ribCount',issue:'不足'}}],
@@ -180,8 +192,19 @@ test('装配与驱动验收要求规定样本数和完整的有限度量',async 
   const historicalEnd=.1+(.3-.1)*100/100;
   const roundingContact={...contact,last:{...last,progress:historicalEnd},worstProgress:historicalEnd};
   assert.equal((await checkAssembly(response(roundingContact),[{...spec,from:.1,to:.3}])).issues.length,0);
-  const boundaryFailure={...contact,worstGap:.03,firstFailure:{ok:false,progress:historicalEnd,gap:.03,projectedContact:true}};
-  assert.match((await checkAssembly(response(boundaryFailure),[{...spec,from:.1,to:.3}])).issues[0],/端面轴向间隙超容差/);
+  const epsilonEnd=.3000000000000001;
+  const rounded=await checkAssembly(response({...roundingContact,last:{...last,progress:epsilonEnd},
+    worstProgress:.0999999999999999}),[{...spec,from:.1,to:.3}]);
+  assert.deepEqual(rounded.issues,[]);
+  assert.deepEqual([rounded.samples[0].last.progress,rounded.samples[0].worstProgress],[.3,.1]);
+  const boundaryFailure={...contact,worstGap:.03,firstFailure:{
+    ok:false,progress:epsilonEnd,gap:.03,projectedContact:true,issue:'端面轴向间隙超容差'}};
+  const rejected=await checkAssembly(response(boundaryFailure),[{...spec,from:.1,to:.3}]);
+  assert.match(rejected.issues[0],/端面轴向间隙超容差/);
+  assert.equal(rejected.samples[0].firstFailure.progress,.3);
+  assert.match((await checkAssembly(response({...boundaryFailure,firstFailure:{
+    ...boundaryFailure.firstFailure,issue:undefined
+  }}),[{...spec,from:.1,to:.3}])).issues[0],/装配测量缺少/);
   const drive={fact:'fact.drive',mode:'work',from:0,to:1,tolerance:.01,ends:[{},{}]};
   const worst={distance:0,progress:.5,end:2};
   for(const invalid of [{},{worst:{}},{worst},{sampleCount:1,worst},
