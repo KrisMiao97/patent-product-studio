@@ -31,7 +31,7 @@
 
 `build(T)` 返回 `setShellMode/getShellMode` 即启用外壳按钮。可用 `StudioStage.createShellController(T,group,{initialMode,opacity})`，它另有 `setShellOpacityScale/getShellOpacityScale`、`shellParts` 及 `dispose`。也可自定义并用 `shellParts` 或 `getShellParts()` 登记部件 ID。按钮循环 `translucent → solid → hidden`，进入原理时默认透视，离开时恢复先前状态，文案可用 `shellLabels` 覆写。验收逐姿态检查登记外壳能以实体参与测量。
 
-`studies[].tier` 和 `parts[].group` 按连续段分组。观察点可用 `section`、`shellMode` 和 `[yaw,pitch,zoom,targetY?,targetZ?]`，镜头支持 `targetZ` 和 `shellMode`。实现 `build(T).setFocus(id)` 后才能给观察点、镜头和截图指定焦点，传 `null` 清除。截图选项为 `--shell-mode`、`--target-z`、`--focus`，批量键为 `shellMode`、`targetZ`、`focus`。隐藏、剖视或过滤后的截图审计标为 `view-subset`。驱动、装配与外壳验收要求实体网格完整绘制，各顶点须参与世界空间非退化面，矛盾回执或缺测会被拦截。
+`studies[].tier` 和 `parts[].group` 按连续段分组。观察点可用 `section`、`shellMode` 和 `[yaw,pitch,zoom,targetY?,targetZ?]`，镜头支持 `targetZ` 和 `shellMode`。实现 `build(T).setFocus(id)` 后才能给观察点、镜头和截图指定焦点，传 `null` 清除。截图选项为 `--shell-mode`、`--target-z`、`--focus`，批量键为 `shellMode`、`targetZ`、`focus`。隐藏、剖视或过滤后的截图审计标为 `view-subset`。装配测量采样实际绘制且写色的非退化实体面，并核对已声明回执字段的一致性。装配目标须完整绘制，临时网格只保留有效面的顶点。
 
 ## 通用单产品如何共用技术结论和阅读清单
 
@@ -149,14 +149,14 @@ setSection(on) { section.setEnabled(on); }
 
 ## 装配界面与退出路径
 
-新版单品的 `PRODUCT.assemblyRelations` 登记可测装配关系。每项填写唯一 `id`、`type`、`mode`、`from`、`to`、`axis`（世界轴 `x`、`y` 或 `z`）、`direction`（沿轴正向 `1` 或反向 `-1`）、两个实际对象组成的 `objects`（唯一网格名，端面接触也可用部件 ID），以及以模型单位计的正数 `tolerance`。分镜与观察点通过 `relations` 引用相应 ID。测量区间覆盖对应镜头的往返范围，区间有长度时取含两端的 101 个姿态。为讲解定容差时同时考虑示意尺寸、网格细分和足以改变观众结论的差异。
+在 `PRODUCT.assemblyRelations` 填唯一 `id`、`type`、`mode`、`from`、`to`。端面接触和轴向退出还需 `axis`（世界轴 `x`、`y` 或 `z`）、`direction`（`1` 正向或 `-1` 反向）、两个 `objects`（唯一网格名，端面接触也可用部件 ID）和模型单位的正数 `tolerance`。镜头与观察点用 `relations` 引用 ID，测量须覆盖往返范围，非零区间取 101 姿态含两端。容差考虑尺寸、细分及关键差异。
 
 | 类型 | `objects` 顺序和方向 | 量测 |
 | --- | --- | --- |
 | `end-face-contact` | 接触件、目标面。方向从前者指向后者。 | 从可见的普通子网格取真实端面。在有投影交集的端面中取最接近的一对，带符号轴向间隙的绝对值须在容差内。需要每个界面都接触时，逐对声明。 |
 | `axial-exit` | 圆轴、同轴孔所在网格。方向为带孔件相对圆轴的退出方向。 | 从实际网格估计孔径和轴的径向包络。检查重合段的径向间隙、退出前的横移或逆行，以及终态是否越过指定轴端。 |
 
-工作镜头或观察点明确讲接触、刮除、刮污、压紧或贴合时，严格验收要求绑定覆盖相应行程的 `end-face-contact`。`geometryReview` 可补充镜头核对说明。需要核对放射阵列时，在 `assemblyRelations` 增加 `radial-ribs`，填写 `part`、部件局部 XZ 的 `centers: [[x,z], …]`、`minRibsPerCenter` 和 `angleTolerance`（度，至多 30）。检查逐个测刮筋水平长轴并归到最近中心。工作镜头明确讲刮板放射或圆周阵列时，严格验收要求为该镜头绑定这项测量。
+工作镜头或观察点明确讲接触、刮除、刮污、压紧或贴合时，严格验收要求绑定覆盖相应行程的 `end-face-contact`。`geometryReview` 可补充镜头核对说明。放射阵列用 `radial-ribs`，仅按 `part` 核对，禁止附带 `objects`。另填局部 XZ 的 `centers: [[x,z], …]`、`minRibsPerCenter` 和 `angleTolerance`（度，至多 30）。按刮筋水平长轴及最近中心验收。讲刮板放射或圆周阵列的工作镜头须绑定该测量。
 
 随动件挂在共同运动的父组上。见起步模板 `pivotAt(group,center)` 和 `bindPin(label,object,localPoint,partId)`。Pin 第三项填所属部件 ID，第四项可用 `{mesh, tolerance}` 将范围收紧到件内唯一网格。缺归属记为 `pinUnbound`。普通诊断只提示，单品 `--final` 拦截，姿态和标注名称见 `pinIssues`。容差默认取包围盒对角线 2%，最大 5%，单位和模型一致。严格验收取整机初态，以及拆解和工作模式的进度 0、0.25、0.5、0.75、1，检查漂移、假凹腔和异常脱件。干涉候选保存在关键帧统计中，最终验收要求处理候选重叠。工作镜头的接触测量另按声明区间采样。可见部件对的有上限豁免自最短边的半边长起告警，达到最短边长度时严格模式拦截。同一部件中的共轴假凹腔可用 `mesh.userData.cavityRole` 标出 `floor` 和 `rim`，也识别旧项目同名前缀的 `-hole` 和 `-ring`。旧包可用普通命令做诊断。
 

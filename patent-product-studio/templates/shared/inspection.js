@@ -16,7 +16,8 @@ window.studioAxes = function (camera) {
   return [0,4,8].map(i => [view[i], -view[i+1]]);
 };
 
-const isDrawableMat = mat => Boolean(mat && mat.visible !== false && (!mat.transparent || mat.opacity > 0));
+const isDrawableMat = mat => Boolean(mat && mat.visible !== false && mat.colorWrite !== false &&
+  (!mat.transparent || mat.opacity > 0));
 const isDrawableObject = object => object.isMesh || object.isLine || object.isPoints || object.isSprite;
 const validRange = (start, count) => Number.isInteger(start) && start >= 0 &&
   (count === Infinity || Number.isInteger(count) && count >= 0);
@@ -43,7 +44,7 @@ function description(object, accepts = isDrawableMat) {
   const ranges = [];
   for (const group of groups) {
     const mat = Array.isArray(material) ? material[group.materialIndex] : material;
-    if (!accepts(mat) || !validRange(group.start, group.count)) continue;
+    if (!accepts(mat) || object.isMesh && mat.wireframe===true || !validRange(group.start, group.count)) continue;
     const from = Math.max(start, group.start), to = Math.min(end, group.start + group.count);
     if (from < to) ranges.push({from, to, material:mat});
   }
@@ -68,6 +69,7 @@ function visitTriangles(object, drawing, visit) {
   object.updateWorldMatrix(true,false);
   const world = new THREE.Matrix4(), instance = new THREE.Matrix4();
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const localA = new THREE.Vector3(), localB = new THREE.Vector3(), localC = new THREE.Vector3();
   const ab = new THREE.Vector3(), ac = new THREE.Vector3();
   const validIndex = index => Number.isInteger(index) && index >= 0 && index < drawing.position.count;
   const count = object.isInstancedMesh ? object.count : 1;
@@ -78,12 +80,12 @@ function visitTriangles(object, drawing, visit) {
       for (let i = from; i + 2 < to; i += 3) {
         const ia=vertexIndex(drawing,i), ib=vertexIndex(drawing,i+1), ic=vertexIndex(drawing,i+2);
         if (!validIndex(ia) || !validIndex(ib) || !validIndex(ic)) continue;
-        object.getVertexPosition(ia,a).applyMatrix4(world);
-        object.getVertexPosition(ib,b).applyMatrix4(world);
-        object.getVertexPosition(ic,c).applyMatrix4(world);
+        a.copy(object.getVertexPosition(ia,localA)).applyMatrix4(world);
+        b.copy(object.getVertexPosition(ib,localB)).applyMatrix4(world);
+        c.copy(object.getVertexPosition(ic,localC)).applyMatrix4(world);
         if (!finite(a) || !finite(b) || !finite(c)) continue;
         const area = ab.subVectors(b,a).cross(ac.subVectors(c,a)).lengthSq();
-        if (Number.isFinite(area) && area>1e-24 && visit(a,b,c,material,ia,ib,ic,slot)) return true;
+        if (Number.isFinite(area) && area>1e-24 && visit(a,b,c,material,ia,ib,ic,slot,localA,localB,localC)) return true;
       }
     }
   }

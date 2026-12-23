@@ -553,10 +553,21 @@
   const decodedPlates=new Map();
   async function renderAt(seconds){
     const request=invalidateRender();
+    const wasPlaying=playing;
     stop();
+    try{
+      return await renderFrame(seconds,request);
+    }catch(error){
+      if(wasPlaying && request===renderRequest){
+        playing=true;last=performance.now();sync();raf=requestAnimationFrame(tick);
+      }
+      throw error;
+    }
+  }
+  async function renderFrame(seconds,request){
     const t=clamp(seconds,0,P.duration);
     const sampled=sampleChapter(t);
-    const frame=built.filmView?.(sampled,t) ?? sampled, c=frame.chapter;
+    const frame=(built.filmView ? viewAttempt(()=>built.filmView(sampled,t)) : null)??sampled, c=frame.chapter;
     if (c.figure) {
       if(!c.figure.src || !c.figure.caption) throw Error('镜头附图需要图片和图号说明');
       if (!decodedPlates.has(c.figure.src)) {
@@ -575,20 +586,19 @@
       }
     }
     if(request!==renderRequest)return;
-    setFilters({});
-    setClean(false);
-    if(sectionSupported)setSection(frame.section??false);
-    target.fromArray(P.camera.target);
-    target.y=frame.targetY;
-    target.z=frame.targetZ??sampled.targetZ;
-    setFocus(c.focus??null);
-    transitionMode(frame.mode,shellSupported?c.shellMode??initialShellMode:undefined,false);
-    if(shellSupported){
-      if(opacitySupported)built.setShellOpacityScale(1);
-      shellOpacityOverride=null;
-      preWorkShellMode=mode==='work'?initialShellMode:null;
-    }
-    ({progress,yaw,pitch,zoom}=frame);
+    const opts={mode:frame.mode,progress:frame.progress,section:frame.section??false,
+      yaw:frame.yaw,pitch:frame.pitch,zoom:frame.zoom,targetY:frame.targetY,
+      targetZ:frame.targetZ??sampled.targetZ,focus:c.focus??null,
+      shellMode:shellSupported?c.shellMode??initialShellMode:undefined};
+    viewTransaction(opts,()=>{
+      target.fromArray(P.camera.target);
+      applyView(opts,false);
+      if(shellSupported){
+        if(opacitySupported)built.setShellOpacityScale(1);
+        shellOpacityOverride=null;
+        preWorkShellMode=mode==='work'?initialShellMode:null;
+      }
+    });
     updateMode();
     sceneFade.style.opacity=frame.sceneFade;
     $('filmKicker').textContent=[c.purpose,frame.transition].filter(Boolean).join(' \u00b7 ')||modeNames[mode];
@@ -604,7 +614,6 @@
     }
     $('filmSource').textContent=[c.source||P.precision,c.limit].filter(Boolean).join(' · ');
     $('filmCount').textContent=Math.floor(t)+' s / '+P.duration+' s';
-    draw();
     return frame;
   }
   function audit(opts={}){
@@ -695,18 +704,23 @@
       if(opts[key]!==undefined && !valid(opts[key]))throw Error('视图参数 '+key+' 无效');
     }
   }
-  function viewTransaction(opts,apply,read){
-    validateView(opts);
+  function viewAttempt(run){
     const state=captureState();
     try{
-      apply();
-      draw();
-      return read?.();
+      return run();
     }catch(error){
       try{restoreView(state);}
       catch(rollback){throw new AggregateError([error,rollback],error.message+'，且视图恢复失败：'+rollback.message);}
       throw error;
     }
+  }
+  function viewTransaction(opts,apply,read){
+    validateView(opts);
+    return viewAttempt(()=>{
+      apply();
+      draw();
+      return read?.();
+    });
   }
   function inspect(opts={}){
     const result=viewTransaction(opts,()=>applyView(opts,true),()=>
@@ -716,31 +730,28 @@
     updateMode();
     return result;
   }
-  function opaqueMesh(mesh){
-    if(!draws(mesh))return false;
+  function measurementDrawing(mesh){
+    if(!draws(mesh))return null;
     const drawing=window.studioDrawing;
-    const complete=drawing.description(mesh,material=>drawing.isDrawableMat(material) &&
-      material.isMaterial && material.opacity===1 && !material.transparent && !(material.transmission>0));
-    if(!complete)return false;
-    const {start,end,total,ranges,position,index}=complete;
+    const geometry=drawing.description(mesh);
+    if(!geometry)return null;
+    if(geometry.index)for(let i=0;i<geometry.total;i++){
+      const vertex=drawing.vertexIndex(geometry,i);
+      if(!Number.isInteger(vertex) || vertex<0 || vertex>=geometry.position.count)return null;
+    }
+    return geometry;
+  }
+  function hasMeasurementFaces(mesh){
+    return window.studioDrawing.visitTriangles(mesh,measurementDrawing(mesh),()=>true);
+  }
+  function completeFaceRanges({start,end,total,ranges}){
     if(start!==0 || end!==total || total<3 || total%3!==0)return false;
     let covered=0;
     for(const range of ranges.sort((a,b)=>a.from-b.from)){
       if(range.from%3!==0 || range.to%3!==0 || range.from>covered)return false;
       covered=Math.max(covered,range.to);
     }
-    if(covered!==total)return false;
-    if(index)for(let i=0;i<total;i++){
-      const vertex=drawing.vertexIndex(complete,i);
-      if(!Number.isInteger(vertex) || vertex<0 || vertex>=position.count)return false;
-    }
-    const count=mesh.isInstancedMesh?mesh.count:1;
-    const coveredVertices=Array.from({length:count},()=>new Uint8Array(position.count));
-    drawing.visitTriangles(mesh,complete,(_a,_b,_c,_material,ia,ib,ic,slot)=>{
-      const hits=coveredVertices[slot];
-      hits[ia]=hits[ib]=hits[ic]=1;
-    });
-    return coveredVertices.every(hits=>hits.every(Boolean));
+    return covered===total;
   }
   function assertShellCoverage(){
     if(!shellParts.length)return;
@@ -751,7 +762,7 @@
       measured.get(meshOwner(mesh))?.push(mesh);
     });
     for(const [id,meshes] of measured){
-      if(!meshes.length || meshes.some(mesh=>!opaqueMesh(mesh)))throw Error('外壳部件未以不透明网格参与采样：'+id);
+      if(!meshes.length || meshes.some(mesh=>!hasMeasurementFaces(mesh)))throw Error('外壳部件未以实体网格参与采样：'+id);
     }
   }
   function withSampling(opts,measure){
@@ -793,7 +804,7 @@
       else object.traverse(node=>{if(node.isMesh)meshes.push(node);});
       if(!meshes.length)return !needsMesh;
       const visible=meshes.filter(draws);
-      return visible.length>0 && visible.every(opaqueMesh);
+      return visible.length>0 && visible.every(hasMeasurementFaces);
     }
     return withSampling({mode:spec.mode,progress:spec.from},()=>{
       // Set up the current camera once, then sample poses without a render per step.
@@ -822,26 +833,103 @@
   }
   selectPart(P.parts[0].id);changeMode('whole');
   new ResizeObserver(()=>draw()).observe(root);
+  function assemblyMeshes(spec){
+    const selected=new Map(), isRadial=spec.type==='radial-ribs';
+    for(const id of isRadial?[spec.part]:spec.objects){
+      const named=[];
+      if(!isRadial)built.root.traverse(object=>{if(object.isMesh && object.name===id)named.push(object);});
+      if(named.length>1 || !named.length && spec.type==='axial-exit')throw Error('接口网格缺失或名称重复：'+id);
+      if(named.length){selected.set(named[0],id);continue;}
+      const parts=[];
+      built.root.traverse(object=>{if(object.userData.part===id)parts.push(object);});
+      if(parts.length!==1)throw Error('部件 ID 缺失或重复：'+id);
+      const part=parts[0];
+      if(isRadial && !stableAffine(part.matrixWorld))throw Error('径向部件缺少有效的局部坐标：'+id);
+      let found=false;
+      function collect(object){
+        if(object.visible!==true || object!==part && object.userData.part && object.userData.part!==id)return;
+        if(object.isMesh){selected.set(object,id);found=true;}
+        for(const child of object.children)collect(child);
+      }
+      if(visibleHierarchy(part))collect(part);
+      if(!found)throw Error('装配目标没有可见网格：'+id);
+    }
+    return selected;
+  }
+  function copyAssemblyFaces(mesh,id,owned){
+    const drawing=window.studioDrawing;
+    const geometry=measurementDrawing(mesh);
+    const missing=()=>Error('装配目标未以不透明网格参与采样：'+id+'，须提供完整的有效实体面');
+    if(!geometry || !completeFaceRanges(geometry) || mesh.isInstancedMesh || mesh.isSkinnedMesh ||
+      mesh.isBatchedMesh || mesh.morphTargetInfluences?.length)throw missing();
+    const indices=[], positions=[], map=new Map(), witnesses=[];
+    function copy(index,world,local){
+      if(map.has(index))return map.get(index);
+      const next=positions.length/3;
+      positions.push(local.x,local.y,local.z);
+      map.set(index,next);
+      witnesses.push(world.clone());
+      return next;
+    }
+    drawing.visitTriangles(mesh,geometry,(a,b,c,_material,ia,ib,ic,_slot,localA,localB,localC)=>{
+      indices.push(copy(ia,a,localA),copy(ib,b,localB),copy(ic,c,localC));
+    });
+    if(!indices.length)throw missing();
+    const point=new THREE.Vector3();
+    for(let i=0;i<geometry.position.count;i++){
+      if(map.has(i))continue;
+      // Three's lathe poles can duplicate the same point in collapsed faces.
+      mesh.getVertexPosition(i,point).applyMatrix4(mesh.matrixWorld);
+      if(!witnesses.some(vertex=>vertex.distanceToSquared(point)<=1e-18))throw missing();
+    }
+    const sample=new THREE.BufferGeometry();
+    owned.push(sample);
+    sample.setAttribute('position',new THREE.BufferAttribute(new Float64Array(positions),3));
+    sample.setIndex(indices);
+    return sample;
+  }
   function inspectAssemblyRelation(spec){
     return withSampling({mode:spec.mode,progress:spec.from},()=>{
-      draw(false);
-      return window.StudioAssembly.measure(THREE,built.root,(mode,at)=>{
+      placeCamera(root.clientWidth||1,root.clientHeight||1);
+      const samplingRoot=new THREE.Group(), material=new THREE.MeshBasicMaterial();
+      const owned=[];
+      function clearSamples(){
+        samplingRoot.clear();
+        for(const geometry of owned.splice(0))geometry.dispose();
+      }
+      function samplingPose(mode,at){
+        clearSamples();
         poseModel(mode,at);
+        built.root.updateMatrixWorld(true);
         assertShellCoverage();
-        const radial=spec.type==='radial-ribs';
-        for(const id of radial?[spec.part]:spec.objects){
-          const named=[], members=[];
-          built.root.traverse(mesh=>{
-            if(!mesh.isMesh)return;
-            if(mesh.name===id)named.push(mesh);
-            if(meshOwner(mesh)!==id)return;
-            if(visibleHierarchy(mesh))members.push(mesh);
-          });
-          const meshes=radial || !named.length ? members : named;
-          if(!meshes.length || meshes.some(mesh=>!opaqueMesh(mesh)))
-            throw Error('装配目标未以不透明网格参与采样：'+id);
+        const selected=assemblyMeshes(spec), copies=new Map();
+        function copyNode(source){
+          if(copies.has(source))return copies.get(source);
+          const parent=source===built.root?samplingRoot:copyNode(source.parent);
+          const copy=selected.has(source)?new THREE.Mesh(copyAssemblyFaces(source,selected.get(source),owned),material):
+            new THREE.Group();
+          copy.name=source.name;
+          copy.userData={...source.userData};
+          copy.matrixAutoUpdate=false;
+          copy.matrixWorldAutoUpdate=false;
+          copy.matrixWorld.copy(source.matrixWorld);
+          copy.matrix.copy(source.matrixWorld);
+          if(parent!==samplingRoot){
+            if(stableAffine(parent.matrixWorld))copy.matrix.premultiply(parent.matrixWorld.clone().invert());
+            else copy.matrix.copy(source.matrix);
+          }
+          parent.add(copy);
+          copies.set(source,copy);
+          return copy;
         }
-      },spec);
+        for(const mesh of selected.keys())copyNode(mesh);
+      }
+      try{
+        return window.StudioAssembly.measure(THREE,samplingRoot,samplingPose,spec);
+      }finally{
+        clearSamples();
+        material.dispose();
+      }
     });
   }
   window.productStudio={duration:P.duration,renderAt,inspect,audit,inspectDriveConnection,inspectAssemblyRelation,

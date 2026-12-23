@@ -132,7 +132,8 @@
     object.traverse(mesh => {
       if (!mesh.isMesh) return;
       mesh.castShadow = Boolean(cast) && materialsOf(mesh).every(material =>
-        material?.visible && !material.transparent && material.opacity === 1 && !(material.transmission > 0));
+        window.studioDrawing.isDrawableMat(material) && material.wireframe!==true &&
+        !material.transparent && material.opacity===1 && !(material.transmission>0));
       mesh.receiveShadow = Boolean(receive);
     });
   }

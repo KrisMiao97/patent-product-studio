@@ -171,6 +171,8 @@ test('装配与驱动验收要求规定样本数和完整的有限度量',async 
     [spec,{...contact,last:{ok:true,gap:-1,projectedContact:true}}],
     [axial,{...exit,minClearance:-1}],
     [axial,{...exit,last:{...exit.last,remaining:1}}],
+    [axial,{...exit,last:{...exit.last,overlap:-2}}],
+    [axial,{...exit,last:{...exit.last,overlap:-2,exited:true}}],
     [axial,{...exit,last:{...exit.last,exited:false}}],
     [axial,{...exit,last:{...exit.last,overlap:.01,clearance:.05}}],
     [axial,{...exit,last:{...advancing,overlap:1,clearance:.1}}],
@@ -189,6 +191,8 @@ test('装配与驱动验收要求规定样本数和完整的有限度量',async 
   }
   const measuredExit=await checkAssembly(response(exit),[axial]);
   assert.equal(measuredExit.samples[0].last.exited,true);
+  const signedExit=await checkAssembly(response({...exit,last:{...exit.last,exited:true}}),[axial]);
+  assert.equal(signedExit.samples[0].last.exited,true);
   const historicalEnd=.1+(.3-.1)*100/100;
   const roundingContact={...contact,last:{...last,progress:historicalEnd},worstProgress:historicalEnd};
   assert.equal((await checkAssembly(response(roundingContact),[{...spec,from:.1,to:.3}])).issues.length,0);
@@ -216,6 +220,14 @@ test('装配与驱动验收要求规定样本数和完整的有限度量',async 
     assert.match(result.issues[0],/驱动测量缺少/);
   }
   assert.equal((await checkDrive(response({sampleCount:101,worst}),[drive])).status,'passed');
+  const correct={...worst,distance:1,driver:[0,0,0],joint:[1,0,0]};
+  assert.equal((await checkDrive(response({sampleCount:101,worst:correct}),[drive])).samples.length,1);
+  for (const malformed of [{...correct,distance:0},{...correct,joint:undefined},
+    {...correct,driver:[0,,0]},{...correct,joint:[Infinity,0,0]}]) {
+    const result=await checkDrive(response({sampleCount:101,worst:malformed}),[drive]);
+    assert.equal(result.status,'failed');
+    assert.match(result.issues[0],/端点坐标与距离不一致|缺少有效的双端世界坐标/);
+  }
   assert.equal((await checkDrive(response({sampleCount:1,worst:{...worst,progress:.5}}),[
     {...drive,from:.5,to:.5}
   ])).status,'passed');

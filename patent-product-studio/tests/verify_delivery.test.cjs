@@ -311,10 +311,13 @@ function shellFixture(t) {
     const unbound=['无归属',[0,9,0]], wrong=['错归属',[0,9,0],'no-such-part'];
     const drift=['偏离外壳',[80,9,0],'pin'];
     const clearRod=rod.material.clone();clearRod.transparent=true;clearRod.opacity=0;
+    const depthRod=rod.material.clone();depthRod.colorWrite=false;
+    const wireRod=rod.material.clone();wireRod.wireframe=true;
     const rodGeometry=rod.geometry, degenerateRod=rodGeometry.clone().setIndex([0,0,0]);
     const customSection=StudioParts.createSectionPlane(T,{normal:[1,0,0]});
     window.fixturePinGroup=groups.pin;
-    return {root,...shell,setFocus(id){window.fixtureFocus=id;if(id==='throw-focus')throw Error('focus hook');},
+    return {root,...shell,setFocus(id){window.fixtureFocus=id;
+      if(id==='throw-focus' || window.fixtureFailFilmFocus && id==='shell')throw Error('focus hook');},
     setShellMode(id){shell.setShellMode(id);if(window.fixtureCustomShell)groups.pin.visible=id!=='hidden';
       if(window.fixtureFailShell && id==='solid')throw Error('shell hook');},
     setSection(on){customSection.setEnabled(on).applyTo(root);if(window.fixtureFailSection && on)throw Error('section hook');},
@@ -324,11 +327,13 @@ function shellFixture(t) {
       shell.setShellOpacityScale(mode==='explode' && progress>.7 ? 0 : 1);
       groups.pin.visible=!(window.fixtureHideShell && mode==='whole');
       groups.moving.visible=!(window.fixtureHideJoint && mode==='work' && Math.abs(progress-.37)<1e-10);
-      rod.material=window.fixtureZeroDriver ? clearRod : window.fixtureNoGroup ? [clearRod,pinMat] : pinMat;
+      rod.material=window.fixtureZeroDriver ? clearRod : window.fixtureNoGroup ? [clearRod,pinMat] :
+        window.fixtureDepthDriver ? depthRod : window.fixtureWireDriver ? wireRod : pinMat;
       rod.geometry=window.fixtureDegenerateRod ? degenerateRod : rodGeometry;
       rod.geometry.setDrawRange(window.fixtureBadRange?9999:0,window.fixtureNoGroup?6:Infinity);
       rod.geometry.getIndex().setX(0,window.fixtureBadIndex?9999:0);
       if(window.fixtureFailPose && mode==='explode' && progress===.61)throw Error('pose hook');
+      if(window.fixtureFailFilmPose && mode==='whole')throw Error('pose hook');
       root.updateMatrixWorld(true);`)
     .replace('return {pins:[markers[mode]()]};',`return {pins:[markers[mode==='whole'?'explode':mode](),
       ...(window.fixtureBadPins?[unbound,wrong,drift]:[])]};`);
@@ -453,6 +458,37 @@ test('三态外壳、分层观察、异步导片和防漏测共享同一视图�
       assert.deepEqual(rejected.after,rejected.before);
     }
     assert.equal(rollbacks.restoration,'solid');
+    const filmFailures=await page.evaluate(async()=>{
+      const api=productStudio;
+      api.inspect({mode:'work',shellMode:'translucent',focus:'saved',section:false,targetZ:27});
+      const before=api.captureState();
+      const title=document.getElementById('filmTitle');
+      const beforeTitle=title.textContent;
+      const failures=[];
+      for(const [flag,at] of [['fixtureFailShell',0],['fixtureFailFilmFocus',0],
+        ['fixtureFailSection',3.2],['fixtureFailFilmPose',0]]){
+        window[flag]=true;
+        try{await api.renderAt(at);failures.push({message:null});}
+        catch(error){failures.push({message:error.message,after:api.captureState(),title:title.textContent});}
+        finally{window[flag]=false;}
+      }
+      const play=document.getElementById('play');
+      play.onclick();
+      window.fixtureFailFilmPose=true;
+      let playbackError;
+      try{await api.renderAt(0);}catch(error){playbackError=error.message;}
+      finally{window.fixtureFailFilmPose=false;}
+      const resumed=play.textContent==='暂停';
+      if(resumed)play.onclick();
+      return {before,beforeTitle,failures,playbackError,resumed};
+    });
+    filmFailures.failures.forEach((failure,index)=>{
+      assert.match(failure.message,new RegExp(['shell','focus','section','pose'][index]+' hook'));
+      assert.deepEqual(failure.after,filmFailures.before);
+      assert.equal(failure.title,filmFailures.beforeTitle);
+    });
+    assert.match(filmFailures.playbackError,/pose hook/);
+    assert.equal(filmFailures.resumed,true);
     const sampled=await page.evaluate(drive=>{
       const api=productStudio;
       window.fixtureBadPins=true;
@@ -477,7 +513,8 @@ test('三态外壳、分层观察、异步导片和防漏测共享同一视图�
       window.fixtureZeroDriver=false;
       const blanket=trySample(()=>api.sampleAudit({mode:'whole',progress:0},{allowedContacts:[['pin','moving']]}));
       const invalid={};
-      for(const flag of ['fixtureBadRange','fixtureNoGroup','fixtureBadIndex','fixtureDegenerateRod','fixtureHideJoint']){
+      for(const flag of ['fixtureBadRange','fixtureNoGroup','fixtureBadIndex','fixtureDegenerateRod',
+        'fixtureDepthDriver','fixtureWireDriver','fixtureHideJoint']){
         window[flag]=true;
         invalid[flag]=trySample(()=>api.inspectDriveConnection(drive));
         window[flag]=false;
@@ -495,7 +532,8 @@ test('三态外壳、分层观察、异步导片和防漏测共享同一视图�
     assert.match(sampled.noDrive,/驱动件不可见或不透明网格缺失/);
     assert.match(sampled.noAssembly,/装配目标未以不透明网格/);
     assert.match(sampled.blanket,/须限定最大重叠深度/);
-    for(const flag of ['fixtureBadRange','fixtureNoGroup','fixtureBadIndex','fixtureDegenerateRod'])
+    for(const flag of ['fixtureBadRange','fixtureNoGroup','fixtureBadIndex','fixtureDegenerateRod',
+      'fixtureDepthDriver','fixtureWireDriver'])
       assert.match(sampled.invalid[flag],/驱动件不可见或不透明网格缺失/);
     assert.match(sampled.invalid.fixtureHideJoint,/铰点或所属对象不可见.*test-flap/);
     assert.deepEqual(sampled.before,sampled.after);
@@ -625,7 +663,8 @@ test('真实装配只接受完整实体，索引和非索引的局部端面均�
     PRODUCT.build=function(T){
       const root=new T.Group(), material=new T.MeshStandardMaterial();
       const indexed=new T.BoxGeometry(1,1,1);
-      const variants={indexed,unindexed:indexed.toNonIndexed(),degenerate:new T.BoxGeometry(1,1,1).setIndex([0,0,0])};
+      const variants={indexed,unindexed:indexed.toNonIndexed(),bridge:new T.BoxGeometry(1,1,2),
+        degenerate:new T.BoxGeometry(1,1,1).setIndex([0,0,0])};
       const driver=new T.Mesh(new T.BoxGeometry(1,1,1),material);
       const target=new T.Mesh(indexed,material);
       const sourceFull=driver.geometry;
@@ -633,17 +672,34 @@ test('真实装配只接受完整实体，索引和非索引的局部端面均�
       const hanging=sourceFull.clone(), positions=hanging.getAttribute('position');
       hanging.setAttribute('position',new T.Float32BufferAttribute([...positions.array,3,0,0],3));
       hanging.setIndex([...hanging.getIndex().array,24,24,24]);
+      const upper=sourceFull.clone().translate(0,2,0);
+      const lower=sourceFull.clone().translate(0,-2,0);
+      const bridge=new T.BufferGeometry();
+      bridge.setAttribute('position',new T.Float32BufferAttribute([
+        ...lower.getAttribute('position').array,...upper.getAttribute('position').array
+      ],3));
+      bridge.setIndex([...lower.index.array,...upper.index.array.map(i=>i+24),0,24,0]);
+      const ring=profile=>new T.LatheGeometry(profile.map(p=>new T.Vector2(...p)),64);
+      const shaft=new T.Mesh(ring([[0,0],[2,0],[2,4],[2,8],[0,8]]),material);
+      const socket=new T.Mesh(ring([[2.3,4],[4,4],[4,10],[2.3,10],[2.3,4]]),material);
+      shaft.name='standard-shaft';socket.name='standard-socket';
+      shaft.rotation.z=socket.rotation.z=-Math.PI/2;
+      const depth=material.clone();depth.colorWrite=false;
+      const wire=material.clone();wire.wireframe=true;
       driver.name='cube-a';driver.userData.part='fixed';
       target.name='cube-b';target.userData.part='moving';target.position.x=1;
       const group=new T.Group();group.userData.part='pin';
+      group.position.set(30,5,10);group.rotation.y=.6;group.scale.set(2,1,1.5);
       const rib=new T.Mesh(new T.BoxGeometry(4,1,1),material);rib.position.x=3;group.add(rib);
-      root.add(driver,target,group);
-      const result={root,pose(){
+      root.add(driver,target,group,shaft,socket);
+      const result={root,shaft,pose(mode,progress){
         driver.geometry=window.fixtureVertexCase==='unused'?sourceFace:
-          window.fixtureVertexCase==='hanging'?hanging:sourceFull;
-        target.geometry=variants[window.fixtureGeometry]??indexed;
+          window.fixtureVertexCase==='hanging'?hanging:window.fixtureVertexCase==='bridge'?bridge:sourceFull;
+        target.geometry=window.fixtureVertexCase==='bridge'?variants.bridge:variants[window.fixtureGeometry]??indexed;
+        target.material=window.fixtureMaterial==='depth'?depth:window.fixtureMaterial==='wire'?wire:material;
         target.geometry.setDrawRange(0,window.fixtureDrawCount??Infinity);
         rib.geometry.setDrawRange(0,window.fixtureRibPartial?6:Infinity);
+        socket.position.x=mode==='explode'?10*progress:0;
         return {pins:[]};
       }};
       window.fixtureAssembly=result;
@@ -690,6 +746,50 @@ test('真实装配只接受完整实体，索引和非索引的局部端面均�
       assert.match(rejected.issues[0],/装配目标未以不透明网格参与采样.*cube-a/);
     }
     await page.evaluate(()=>{window.fixtureVertexCase=null;});
+    for(const material of ['depth','wire']){
+      await page.evaluate(material=>{window.fixtureMaterial=material;},material);
+      const denied=await checkAssembly(page,[spec]);
+      assert.match(denied.issues[0],/装配目标未以不透明网格参与采样.*cube-b/);
+    }
+    await page.evaluate(()=>{window.fixtureMaterial=null;window.fixtureVertexCase='bridge';});
+    const bridge=await page.evaluate(spec=>{
+      const {root,pose}=window.fixtureAssembly;
+      return StudioAssembly.measure(THREE,root,pose,spec);
+    },spec);
+    assert.deepEqual(bridge.last,{ok:true,projectedContact:true,gap:0});
+    const noBridge=await checkAssembly(page,[spec]);
+    assert.equal(noBridge.samples[0].last.projectedContact,false);
+    assert.match(noBridge.issues[0],/端面投影未接触/);
+    const latheDetails=await page.evaluate(()=>{
+      window.fixtureVertexCase=null;
+      const shaft=window.fixtureAssembly.shaft.geometry;
+      const measured=StudioAssembly.measure;
+      const totals=window.fixtureAllocations={geometry:0,disposed:0,material:0,materialDisposed:0};
+      const materials=new Set();
+      StudioAssembly.measure=(T,root,pose,spec)=>measured(T,root,(mode,at)=>{
+        pose(mode,at);
+        root.traverse(mesh=>{
+          if(!mesh.isMesh)return;
+          totals.geometry++;
+          mesh.geometry.addEventListener('dispose',()=>totals.disposed++);
+          if(!materials.has(mesh.material)){
+            materials.add(mesh.material);
+            totals.material++;
+            mesh.material.addEventListener('dispose',()=>totals.materialDisposed++);
+          }
+        });
+      },spec);
+      return {first:[...shaft.index.array.slice(0,3)],useOfZero:shaft.index.array.filter(i=>i===0).length};
+    });
+    assert.deepEqual(latheDetails,{first:[0,5,1],useOfZero:1});
+    const axial={...spec,id:'lathe-exit',type:'axial-exit',objects:['standard-shaft','standard-socket'],
+      mode:'explode',to:1};
+    const exit=await checkAssembly(page,[axial]);
+    assert.deepEqual(exit.issues,[]);
+    assert.equal(exit.samples[0].sampleCount,101);
+    assert.equal(exit.samples[0].last.exited,true);
+    assert.ok(exit.samples[0].minClearance>.25);
+    assert.deepEqual(await page.evaluate(()=>window.fixtureAllocations),{geometry:202,disposed:202,material:1,materialDisposed:1});
     const radial={id:'rib',type:'radial-ribs',mode:'whole',from:0,to:0,part:'pin',
       centers:[[0,0]],minRibsPerCenter:1,angleTolerance:5,objects:[]};
     assert.deepEqual((await checkAssembly(page,[radial])).issues,[]);

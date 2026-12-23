@@ -210,7 +210,15 @@ function checkTimeline(chapters,duration) {
   }
 }
 
-async function inspectPage(browser,entryPage,members,entries) {
+function shotsFor(specs,key) {
+  return Array.isArray(specs) ? (key==='single'?specs:undefined) : specs?.[key];
+}
+
+function hasShots(spec) {
+  return spec!==undefined && (!Array.isArray(spec) || spec.length>0);
+}
+
+async function inspectPage(browser,entryPage,members,entries,legacyShotKeys) {
   const errors=[], requests=[];
   async function newObservedPage() {
     const page=await browser.newPage({offline:true,viewport:{width:1600,height:900}});
@@ -223,12 +231,47 @@ async function inspectPage(browser,entryPage,members,entries) {
   function checkErrors() {
     if (errors.length || requests.length) throw Error('离线页面错误或外部请求：'+[...errors,...requests].join('\n'));
   }
+  let legacyFilm;
+  async function probeFilmOnly() {
+    for (const key of legacyShotKeys) {
+      const probe=await newObservedPage();
+      const filmURL=new URL(url);
+      filmURL.searchParams.set('film','1');
+      if (key!=='single') filmURL.searchParams.set('comparison',key);
+      try {
+        await probe.goto(filmURL.href);
+        checkErrors();
+        try {
+          await probe.waitForFunction(()=>window.productStudioError ||
+            typeof window.productStudio?.renderAt==='function',null,{timeout:10000});
+        } catch (error) {
+          checkErrors();
+          if (error.name!=='TimeoutError') throw error;
+          continue;
+        }
+        const film=await probe.evaluate(()=>({error:window.productStudioError,duration:window.productStudio?.duration}));
+        checkErrors();
+        if (film.error) throw Error(film.error);
+        return {duration:film.duration};
+      } finally { await probe.close(); }
+    }
+    return null;
+  }
   const open=async(target=page)=>{
     await target.goto(url);
     checkErrors();
-    await target.waitForFunction(()=>window.productStudioError || window.productStudio?.inspect ||
-      (typeof window.productStudio?.renderAt==='function' && Number.isFinite(window.productStudio.duration)),
-    null,{timeout:10000});
+    if (!legacyFilm) {
+      try {
+        await target.waitForFunction(()=>window.productStudioError || typeof window.productStudio?.inspect==='function' ||
+          (typeof window.productStudio?.renderAt==='function' && Number.isFinite(window.productStudio.duration)),
+        null,{timeout:10000});
+      } catch (error) {
+        checkErrors();
+        if (error.name!=='TimeoutError' || !legacyShotKeys.length) throw error;
+        legacyFilm=await probeFilmOnly();
+        if (!legacyFilm) throw error;
+      }
+    }
     const error=await target.evaluate(()=>window.productStudioError);
     if (error) throw Error(error);
     checkErrors();
@@ -252,15 +295,16 @@ async function inspectPage(browser,entryPage,members,entries) {
         throw Error('图解依据页未返回指定的三维图解入口');
       await open();
     }
-    const project=await page.evaluate(()=>{
+    const project=await page.evaluate(legacyFilm=>{
       const product=window.PRODUCT, compare=window.PRODUCT_COMPARISON, api=window.productStudio;
-      const canInspect=typeof api.inspect==='function';
-      return {duration:api.duration, canInspect, canRender:typeof api.renderAt==='function',
+      const canInspect=typeof api?.inspect==='function';
+      return {duration:api?.duration??legacyFilm?.duration, canInspect,
+        canRender:typeof api?.renderAt==='function' || Boolean(legacyFilm),
         studies:!canInspect ? null : product ? (product.studies?.length??0) : (window.pressStudies?.length??null),
-        chapters:product?.chapters??api.chapters??[], comparison:compare?.experiments?.map(item=>({id:item.id,chapters:item.phases})),
+        chapters:product?.chapters??api?.chapters??[], comparison:compare?.experiments?.map(item=>({id:item.id,chapters:item.phases})),
         registered:Object.entries(window.productFilms??{}),
         workProduct:product ? JSON.parse(JSON.stringify(product)) : null};
-    });
+    },legacyFilm);
     const imageRefs=await page.evaluate(()=>{
       const product=window.PRODUCT;
       const phases=(window.PRODUCT_COMPARISON?.experiments??[]).flatMap(item=>item.phases??[]);
@@ -434,6 +478,8 @@ async function verify(entryPage, output, options) {
     if (entries.length!==new Map(entries).size) throw Error('films.js 有重复登记');
   } catch (error) { contractIssues.push(error.message); }
   const registered=new Set(entries.map(([,value])=>filmName(value)));
+  const legacyShotKeys=entries.filter(([key,value])=>mp4Files.includes(filmName(value)) &&
+    hasShots(shotsFor(specs,key))).map(([key])=>key);
   if (webOnly && (entries.length || mp4Files.length)) contractIssues.push('仅网页交付仍含影片文件或登记');
   if (mp4Files.some(name=>!registered.has(name))) contractIssues.push('包内有未在 films.js 登记的 MP4');
   let browser, stage;
@@ -460,7 +506,7 @@ async function verify(entryPage, output, options) {
     }
     if (browser) {
       try {
-        runtime=await inspectPage(browser,entryPage,members,entries);
+        runtime=await inspectPage(browser,entryPage,members,entries,legacyShotKeys);
         layers.web=runtime.project.canInspect ? {status:'passed'} :
           unverified('legacy-no-inspect','旧网页提供影片渲染，观察点、标注与网页交互未核验');
         if (!runtime.project.canInspect) stats.unverified.push(layers.web.note);
@@ -580,8 +626,8 @@ async function verify(entryPage, output, options) {
         try {
           const {project}=runtime;
           const chapters=project.comparison?.find(item=>item.id===clip.key)?.chapters??project.chapters;
-          const selected=Array.isArray(specs) ? (clip.key==='single'?specs:undefined) : specs?.[clip.key];
-          if (legacyFilm && (selected===undefined || Array.isArray(selected) && !selected.length)) continue;
+          const selected=shotsFor(specs,clip.key);
+          if (legacyFilm && !hasShots(selected)) continue;
           const clipDir=path.join(stage,clip.key??'unregistered');
           await fs.mkdir(clipDir);
           const timing={...clip,frameCount:clip.frames};

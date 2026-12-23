@@ -66,6 +66,14 @@ async function checkDrive(page,specs) {
           !Number.isInteger(worst.end) || worst.end<1 || worst.end>spec.ends.length) {
         throw Error('驱动测量缺少规定样本或有效的最差端点数据');
       }
+      if (worst.driver!==undefined || worst.joint!==undefined) {
+        const validPoint=point=>Array.isArray(point) && point.length===3 &&
+          [point[0],point[1],point[2]].every(Number.isFinite);
+        if (!validPoint(worst.driver) || !validPoint(worst.joint)) throw Error('驱动测量缺少有效的双端世界坐标');
+        const distance=Math.hypot(...worst.driver.map((value,i)=>value-worst.joint[i]));
+        if (!Number.isFinite(distance) || Math.abs(distance-worst.distance)>Math.max(1e-6,worst.distance*1e-6))
+          throw Error('驱动测量的端点坐标与距离不一致');
+      }
       const progress=Math.min(spec.to,Math.max(spec.from,worst.progress));
       const record={fact:spec.fact,mode:spec.mode,from:spec.from,to:spec.to,tolerance:spec.tolerance,
         ...result,worst:{...worst,progress}};
