@@ -514,7 +514,7 @@ async function verify(entryPage, output, options) {
             const issues=[...(drive.issues??[]),...relations.issues];
             if (!relations.issues.length && relations.samples.length!==assembly.specs.length)
               issues.push('声明的装配关系缺少实测样本');
-            layers.geometry={...drive,status:drive.status==='failed' || issues.length?'failed':'passed',
+            layers.geometry={...drive,status:drive.status==='failed' || relations.status!=='passed' || issues.length?'failed':'passed',
               issues,relations:relations.samples};
             if (drive.status==='unverified') {
               delete layers.geometry.reason;

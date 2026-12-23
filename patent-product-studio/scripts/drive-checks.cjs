@@ -1,4 +1,9 @@
 const modes=['whole','explode','work'];
+const PROGRESS_EPSILON=1e-12;
+
+function progressInRange(progress,{from,to}) {
+  return Number.isFinite(progress) && progress>=from-PROGRESS_EPSILON && progress<=to+PROGRESS_EPSILON;
+}
 
 function isDrive(item,facts) {
   return item.drive===true || facts.get(item.fact)?.drive===true;
@@ -57,14 +62,16 @@ async function checkDrive(page,specs) {
       const worst=result?.worst;
       if (result?.sampleCount!==(spec.from===spec.to?1:101) || !worst || typeof worst!=='object' || Array.isArray(worst) ||
           !Number.isFinite(worst.distance) || worst.distance<0 ||
-          !Number.isFinite(worst.progress) || worst.progress<spec.from || worst.progress>spec.to ||
+          !progressInRange(worst.progress,spec) ||
           !Number.isInteger(worst.end) || worst.end<1 || worst.end>spec.ends.length) {
         throw Error('驱动测量缺少规定样本或有效的最差端点数据');
       }
-      const record={fact:spec.fact,mode:spec.mode,from:spec.from,to:spec.to,tolerance:spec.tolerance,...result};
+      const progress=Math.min(spec.to,Math.max(spec.from,worst.progress));
+      const record={fact:spec.fact,mode:spec.mode,from:spec.from,to:spec.to,tolerance:spec.tolerance,
+        ...result,worst:{...worst,progress}};
       samples.push(record);
       if (result.worst.distance>spec.tolerance) {
-        issues.push(spec.fact+' 在 '+spec.mode+' '+result.worst.progress+' 的第 '+result.worst.end+
+        issues.push(spec.fact+' 在 '+spec.mode+' '+progress+' 的第 '+result.worst.end+
           ' 端脱节，距离 '+result.worst.distance+'（模型单位），容差 '+spec.tolerance);
       }
     } catch (error) {
@@ -75,4 +82,4 @@ async function checkDrive(page,specs) {
     note:'几何层测量已声明驱动的两个端点，仍须目视核对装配与动作画面。'};
 }
 
-module.exports={isDrive,driveSpecs,checkDrive};
+module.exports={isDrive,driveSpecs,checkDrive,progressInRange,PROGRESS_EPSILON};

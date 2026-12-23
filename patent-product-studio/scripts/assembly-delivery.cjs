@@ -1,6 +1,7 @@
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const {createHash}=require('node:crypto');
+const {progressInRange,PROGRESS_EPSILON}=require('./drive-checks.cjs');
 
 const workContact=/接触|刮除|刮污|压紧|贴合|刮擦/u;
 const text=value=>typeof value==='string'&&Boolean(value.trim());
@@ -69,39 +70,59 @@ function assemblySpecs(product,{final=false,strict=final}={}) {
 
 function validAssemblyResult(spec,result) {
   if (result?.sampleCount!==(spec.from===spec.to?1:101)) return false;
+  const tolerance=spec.tolerance;
   function validPose(pose) {
     if (typeof pose?.ok!=='boolean') return false;
     if (spec.type==='end-face-contact') {
       return Number.isFinite(pose.gap) && typeof pose.projectedContact==='boolean' &&
-        pose.ok===(pose.projectedContact && Math.abs(pose.gap)<=spec.tolerance);
+        pose.ok===(pose.projectedContact && Math.abs(pose.gap)<=tolerance);
     }
     if (!pose.ok && !text(pose.issue)) return false;
     if (spec.type==='axial-exit') {
-      return [pose.overlap,pose.remaining,pose.movedSideways].every(Number.isFinite) &&
-        pose.movedSideways>=0 && (Number.isFinite(pose.clearance) || pose.clearance===null && (!pose.ok || pose.overlap<=0));
+      if (![pose.overlap,pose.remaining,pose.movedSideways].every(Number.isFinite) || pose.movedSideways<0 ||
+          pose.exited!==undefined && pose.exited!==(pose.remaining<=tolerance)) return false;
+      if (pose.overlap<=0) return pose.clearance===null;
+      return pose.ok ? Number.isFinite(pose.clearance) && pose.clearance>=-tolerance :
+        pose.clearance===null || Number.isFinite(pose.clearance);
     }
     if (spec.type==='radial-ribs') {
-      return Array.isArray(pose.centerCounts) && pose.centerCounts.length===spec.centers.length &&
-        pose.centerCounts.every(count=>Number.isInteger(count) && count>=0) &&
-        (pose.ok ? pose.centerCounts.every(count=>count>=spec.minRibsPerCenter) :
-          text(pose.code) && (pose.code!=='ribDirection' || Number.isFinite(pose.angle) &&
-            pose.angle>=0 && pose.angle<=90 && Number.isInteger(pose.center) &&
-            pose.center>=1 && pose.center<=spec.centers.length));
+      if (!Array.isArray(pose.centerCounts) || pose.centerCounts.length!==spec.centers.length ||
+          !spec.centers.every((_,i)=>Number.isInteger(pose.centerCounts[i]) && pose.centerCounts[i]>=0)) return false;
+      const covered=pose.centerCounts.every(count=>count>=spec.minRibsPerCenter);
+      if (pose.ok) return covered && pose.code===undefined;
+      if (pose.code==='ribCount') return !covered;
+      if (pose.code==='ribDirection') {
+        return Number.isFinite(pose.angle) && pose.angle>spec.angleTolerance && pose.angle<=90 &&
+          Number.isInteger(pose.center) && pose.center>=1 && pose.center<=spec.centers.length &&
+          pose.centerCounts[pose.center-1]>0;
+      }
+      return ['ribAxisUnclear','ribCenterUnclear'].includes(pose.code);
     }
     return false;
   }
   const {firstFailure,last}=result;
   if (!validPose(last)) return false;
+  if (last.progress!==undefined && (!progressInRange(last.progress,spec) ||
+      Math.abs(last.progress-spec.to)>PROGRESS_EPSILON)) return false;
+  if (result.worstProgress!==undefined && !progressInRange(result.worstProgress,spec)) return false;
   if (firstFailure===null) {
     if (!last.ok) return false;
-  } else if (!validPose(firstFailure) || firstFailure.ok || !Number.isFinite(firstFailure.progress) ||
-    firstFailure.progress<spec.from || firstFailure.progress>spec.to+Number.EPSILON) return false;
+  } else if (!validPose(firstFailure) || firstFailure.ok || !progressInRange(firstFailure.progress,spec)) return false;
   if (spec.type==='end-face-contact') {
-    return Number.isFinite(result.worstGap) &&
-      result.worstGap>=Math.max(Math.abs(last.gap),Math.abs(firstFailure?.gap??0));
+    const measured=Math.max(Math.abs(last.gap),Math.abs(firstFailure?.gap??0));
+    return Number.isFinite(result.worstGap) && result.worstGap>=0 &&
+      result.worstGap+1e-12>=measured && (firstFailure!==null || result.worstGap<=tolerance);
   }
   if (spec.type==='axial-exit') {
-    return Number.isFinite(result.minClearance) || result.minClearance===null && firstFailure!==null;
+    const {minClearance}=result;
+    const measured=[last.clearance,firstFailure?.clearance].filter(Number.isFinite);
+    if (minClearance===null) return firstFailure!==null && measured.length===0;
+    if (!Number.isFinite(minClearance) || measured.some(value=>minClearance>value+1e-12)) return false;
+    // Legacy measurers omit exited and report null radial clearance once there is no overlap.
+    const exited=last.exited??last.remaining<=tolerance;
+    const lastClearance=last.clearance??minClearance;
+    return firstFailure!==null || exited && last.remaining<=tolerance &&
+      minClearance>=-tolerance && lastClearance>=-tolerance;
   }
   return true;
 }
@@ -116,14 +137,16 @@ async function checkAssembly(page,specs) {
         return inspect(spec);
       },spec);
       if (!validAssemblyResult(spec,result)) throw Error('装配测量缺少规定样本或有效的末态、最差值及失败记录');
-      samples.push({id:spec.id,type:spec.type,...result});
+      const last=spec.type==='axial-exit' ?
+        {...result.last,exited:result.last.remaining<=spec.tolerance} : result.last;
+      samples.push({id:spec.id,type:spec.type,...result,last});
       if (result.firstFailure) issues.push(spec.id+' 在 '+result.firstFailure.progress+'：'+
         (result.firstFailure.issue??(result.firstFailure.projectedContact?'端面轴向间隙超容差':'端面投影未接触')));
     } catch (error) {
       issues.push(spec.id+' 无法测量：'+error.message);
     }
   }
-  return {samples,issues};
+  return {samples,issues,status:issues.length?'failed':specs.length?'passed':'not-applicable'};
 }
 
 async function artifactHash(directory, members) {

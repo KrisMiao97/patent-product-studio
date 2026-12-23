@@ -54,7 +54,7 @@ test('接触端面可见重叠，但行程中出现轴向脱接时判失败',()=
   assert.ok(result.firstFailure.progress>0 && result.firstFailure.progress<1);
 });
 
-test('轴向脱开后可以抬升，提前横移和实心插接分别失败',()=>{
+test('轴向脱开后可以抬升，提前横移和实心插接分别失败',async ()=>{
   const root=new T.Group();
   sleeve(root,'shaft',0,2,0,8);
   const bore=sleeve(root,'socket',2.3,4,4,10);
@@ -63,7 +63,12 @@ test('轴向脱开后可以抬升，提前横移和实心插接分别失败',()=
     bore.position.x=10*p;
     bore.position.y=Math.max(0,p-start)*4;
   };
-  assert.equal(measure(T,root,pose(.5),rule).firstFailure,null);
+  const good=measure(T,root,pose(.5),rule);
+  assert.equal(good.firstFailure,null);
+  const received=await checkAssembly({evaluate:async()=>good},[rule]);
+  assert.deepEqual(received.issues,[]);
+  assert.equal(received.samples[0].last.exited,true);
+  assert.equal(received.samples[0].last.clearance,null);
   assert.match(measure(T,root,pose(.1),rule).firstFailure.issue,/横移/);
   bore.geometry.dispose();
   bore.geometry=new T.LatheGeometry([[0,4],[4,4],[4,10],[0,10],[0,4]]
@@ -156,6 +161,27 @@ test('装配与驱动验收要求规定样本数和完整的有限度量',async 
   const ribResult={sampleCount:1,firstFailure:null,last:{ok:true,centerCounts:[1]}};
   assert.equal((await checkAssembly(response(ribResult),[ribs])).issues.length,0);
   assert.match((await checkAssembly(response({...ribResult,last:{ok:true,centerCounts:[NaN]}}),[ribs])).issues[0],/缺少/);
+  for(const [rule,invalid] of [
+    [spec,{...contact,worstGap:1}],
+    [spec,{...contact,last:{ok:true,gap:-1,projectedContact:true}}],
+    [axial,{...exit,minClearance:-1}],
+    [axial,{...exit,last:{...exit.last,remaining:1}}],
+    [axial,{...exit,last:{...exit.last,exited:false}}],
+    [axial,{...exit,last:{...exit.last,overlap:.01,clearance:.05}}],
+    [ribs,{...ribResult,last:{ok:true,centerCounts:[0]}}],
+    [ribs,{...ribResult,last:{ok:true,centerCounts:Array(1)}}],
+    [ribs,{...ribResult,last:{ok:false,centerCounts:[1],code:'ribCount',issue:'不足'}}],
+    [ribs,{...ribResult,firstFailure:{ok:false,progress:0,centerCounts:[1],code:'ribCount',issue:'不足'}}]
+  ]){
+    assert.match((await checkAssembly(response(invalid),[rule])).issues[0],/缺少/,JSON.stringify(invalid));
+  }
+  const measuredExit=await checkAssembly(response(exit),[axial]);
+  assert.equal(measuredExit.samples[0].last.exited,true);
+  const historicalEnd=.1+(.3-.1)*100/100;
+  const roundingContact={...contact,last:{...last,progress:historicalEnd},worstProgress:historicalEnd};
+  assert.equal((await checkAssembly(response(roundingContact),[{...spec,from:.1,to:.3}])).issues.length,0);
+  const boundaryFailure={...contact,worstGap:.03,firstFailure:{ok:false,progress:historicalEnd,gap:.03,projectedContact:true}};
+  assert.match((await checkAssembly(response(boundaryFailure),[{...spec,from:.1,to:.3}])).issues[0],/端面轴向间隙超容差/);
   const drive={fact:'fact.drive',mode:'work',from:0,to:1,tolerance:.01,ends:[{},{}]};
   const worst={distance:0,progress:.5,end:2};
   for(const invalid of [{},{worst:{}},{worst},{sampleCount:1,worst},
@@ -170,6 +196,15 @@ test('装配与驱动验收要求规定样本数和完整的有限度量',async 
   assert.equal((await checkDrive(response({sampleCount:1,worst:{...worst,progress:.5}}),[
     {...drive,from:.5,to:.5}
   ])).status,'passed');
+  const interval={...drive,from:.1,to:.3};
+  // Some legacy runtimes report the next representable value above the interval end.
+  for(const progress of [historicalEnd,.30000000000000004]){
+    const result=await checkDrive(response({sampleCount:101,worst:{...worst,progress}}),[interval]);
+    assert.equal(result.status,'passed');
+    assert.equal(result.samples[0].worst.progress,.3);
+  }
+  for(const progress of [.31,.3+1e-6])
+    assert.equal((await checkDrive(response({sampleCount:101,worst:{...worst,progress}}),[interval])).status,'failed');
 });
 
 test('滑块在工作进度 0.5 丢失部件归属时，普通诊断警告、最终验收失败',()=>{

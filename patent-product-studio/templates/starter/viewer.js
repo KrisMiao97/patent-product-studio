@@ -195,7 +195,7 @@
       placeCamera(root.clientWidth||1,root.clientHeight||1);
       poseModel('whole',0);
       built.root.updateMatrixWorld(true);
-      stage=window.StudioStage.install(THREE,renderer,scene,built.root,studioOptions,film);
+      stage=window.StudioStage.install(THREE,renderer,scene,built.root,camera,studioOptions,film);
       renderPath='studio';
     }catch(error){
       renderer.dispose();
@@ -206,9 +206,11 @@
   }
   if(!stage)legacyLights();
   root.append(renderer.domElement);
+  let missingMaterial;
   if(stage || typeof built.dispose==='function')window.addEventListener('pagehide',event=>{
     if(event.persisted)return;
     stage?.dispose();
+    missingMaterial?.dispose();
     built.dispose?.();
     renderer.dispose();
   });
@@ -257,7 +259,7 @@
     const positions=mesh.geometry?.getAttribute('position');
     if(!Number.isInteger(positions?.count) || positions.count<1 || positions.isGLBufferAttribute ||
         typeof mesh.getVertexPosition!=='function' || mesh.isBatchedMesh || mesh.morphTexture)return null;
-    const point=new THREE.Vector3(), box=new THREE.Box3();
+    const point=new THREE.Vector3(), boxes=[];
     const matrix=new THREE.Matrix4(), instance=new THREE.Matrix4();
     const slots=mesh.isInstancedMesh?mesh.count:1;
     if(!Number.isInteger(slots) || slots<1 || slots>(mesh.instanceMatrix?.count??1))return null;
@@ -265,16 +267,26 @@
       matrix.copy(mesh.matrixWorld);
       if(mesh.isInstancedMesh){
         mesh.getMatrixAt(slot,instance);
+        if(!stableAffine(instance))return null;
         matrix.multiply(instance);
       }
-      if(!matrix.elements.every(Number.isFinite))return null;
+      if(!stableAffine(matrix))return null;
+      const box=new THREE.Box3();
       for(let i=0;i<positions.count;i++){
         mesh.getVertexPosition(i,point).applyMatrix4(matrix);
         if(!Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isFinite(point.z))return null;
         box.expandByPoint(point);
       }
+      boxes.push(box);
     }
-    return box;
+    return boxes;
+  }
+  function stableAffine(matrix){
+    const e=matrix.elements;
+    if(!e.every(Number.isFinite) || e[3] || e[7] || e[11] || e[15]!==1)return false;
+    const norms=Math.hypot(e[0],e[1],e[2])*Math.hypot(e[4],e[5],e[6])*Math.hypot(e[8],e[9],e[10]);
+    const quality=Math.abs(matrix.determinant()/norms);
+    return Number.isFinite(quality) && quality>1e-12;
   }
   function meshOwner(mesh){
     for(let item=mesh;item;item=item.parent)if(item.userData.part)return item.userData.part;
@@ -296,8 +308,8 @@
       const meshes=owned.get(id);
       if(!meshes || point?.length!==3 || !point.every(Number.isFinite))return true;
       const found=options?.mesh===undefined ? meshes : meshes.filter(mesh=>mesh.name===options.mesh);
-      if(options?.mesh!==undefined && found.length!==1)return true;
       const bounds=new THREE.Box3();
+      let entries=0;
       for(const mesh of found){
         if(!measured.has(mesh)){
           try{measured.set(mesh,worldVertexBounds(mesh));}
@@ -305,8 +317,10 @@
         }
         const actual=measured.get(mesh);
         if(!actual)return true;
-        bounds.union(actual);
+        entries+=actual.length;
+        for(const box of actual)bounds.union(box);
       }
+      if(options?.mesh!==undefined && entries!==1)return true;
       if(bounds.isEmpty())return true;
       const size=bounds.getSize(new THREE.Vector3()).length();
       const tolerance=options?.tolerance??Math.max(size*.02,1e-6);
@@ -322,6 +336,21 @@
     window.studioOrbit(camera,target,yaw,pitch,rad);camera.updateProjectionMatrix();
     camera.updateMatrixWorld(true);
   }
+  function renderModel(){
+    const missing=[];
+    built.root.traverseVisible(object=>{
+      if(!(object.isMesh || object.isLine || object.isPoints || object.isSprite) || object.material!=null)return;
+      missing.push([object,object.material]);
+      missingMaterial??=new THREE.MeshBasicMaterial({visible:false});
+      object.material=missingMaterial;
+    });
+    try{
+      renderer.render(scene,camera);
+    }finally{
+      // Three r160 dereferences single materials, even when a child is the only drawable object.
+      for(const [object,material] of missing)object.material=material;
+    }
+  }
   function draw(render=true){
     const w=root.clientWidth||1,h=root.clientHeight||1;
     if(render){
@@ -331,7 +360,7 @@
     const frame=poseModel(mode,progress);
     if(render){
       stage?.update({mode,section,clean,filtered:filters.isolate.length>0 || filters.hide.length>0});
-      renderer.render(scene,camera);
+      renderModel();
     }else built.root.updateMatrixWorld(true);
     const markers=frame?.pins??built.getPins?.(mode,progress)??[];
     currentPins=showPins(markers);
@@ -436,16 +465,38 @@
   root.onpointerup=e=>{pointers.delete(e.pointerId);if(traveled>4)return;const rect=root.getBoundingClientRect(),ray=new THREE.Raycaster();
     ray.layers.mask=camera.layers.mask;
     ray.setFromCamera({x:(e.clientX-rect.left)/rect.width*2-1,y:1-(e.clientY-rect.top)/rect.height*2},camera);
-    const candidates=[];
+    const drawing=window.studioDrawing;
+    const world=new THREE.Matrix4(), instance=new THREE.Matrix4(), inverse=new THREE.Matrix4();
+    const local=new THREE.Ray(), point=new THREE.Vector3();
+    let nearest=Infinity, part=null;
+    function consider(object,id,distance){
+      if(distance<nearest && visibleHierarchy(object)){nearest=distance;part=id;}
+    }
     built.root.traverseVisible(object=>{
-      if(ids.has(meshOwner(object)) && window.studioMaterialDrawable(object))candidates.push(object);
-    });
-    for(const {object,face} of ray.intersectObjects(candidates,false)){
-      if(!visibleHierarchy(object) || !camera.layers.test(object.layers) ||
-        !window.studioMaterialDrawable(object,face?.materialIndex))continue;
       const id=meshOwner(object);
-      if(ids.has(id)){invalidateRender();selectPart(id);break;}
-    }};
+      if(!ids.has(id) || !camera.layers.test(object.layers))return;
+      if(!object.isMesh){
+        if(drawing.isDrawable(object))for(const hit of ray.intersectObject(object,false))consider(object,id,hit.distance);
+        return;
+      }
+      const geometry=drawing.description(object);
+      if(!geometry?.ranges.length)return;
+      // Intersect the same submitted faces as composition and visibility checks, including sparse material arrays.
+      const count=object.isInstancedMesh?object.count:1;
+      for(let slot=0;slot<count;slot++){
+        world.copy(object.matrixWorld);
+        if(object.isInstancedMesh){object.getMatrixAt(slot,instance);world.multiply(instance);}
+        if(!stableAffine(world))continue;
+        local.copy(ray.ray).applyMatrix4(inverse.copy(world).invert());
+        drawing.visitTriangles(object,geometry,(a,b,c,material)=>{
+          const hit=material.side===THREE.BackSide ? local.intersectTriangle(c,b,a,true,point) :
+            local.intersectTriangle(a,b,c,material.side!==THREE.DoubleSide,point);
+          if(hit)consider(object,id,point.applyMatrix4(world).distanceTo(ray.ray.origin));
+        });
+      }
+    });
+    if(part!==null){invalidateRender();selectPart(part);}
+  };
   root.onpointercancel=e=>pointers.delete(e.pointerId);
   root.onkeydown=e=>{if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','+','=','-','Home'].includes(e.key))return;e.preventDefault();invalidateRender();studyUI?.release();
     if(e.key==='Home')reset();if(e.key==='+'||e.key==='=')magnify(1.15);if(e.key==='-')magnify(1/1.15);
@@ -563,15 +614,17 @@
   function restoreView(snap,render=true){
     ({mode,progress,yaw,pitch,zoom,preWorkShellMode}=snap);
     target.y=snap.targetY;target.z=snap.targetZ;
-    setFocus(snap.focus);
+    focus=snap.focus;
     if(shellSupported){
-      setShell(snap.shellMode);
+      shellMode=snap.shellMode;
       shellOpacityOverride=snap.shellOpacityScale??null;
     }
     if(sectionSupported)setSection(snap.section);
     setFilters(snap);
     setClean(snap.clean);
     try{
+      setFocus(snap.focus);
+      if(shellSupported)setShell(snap.shellMode);
       draw(render);
     }finally{
       shellOpacityOverride=snap.shellOpacityOverride;
@@ -584,8 +637,6 @@
   }
   function applyView(opts,interactive){
     const nextMode=opts.mode??mode;
-    if(opts.focus!==undefined && (!validFocus(opts.focus) || !focusSupported && opts.focus!==null))
-      throw Error(focusSupported?'焦点 ID 无效':'模型未提供焦点控制（setFocus）');
     const previousMode=mode;
     transitionMode(nextMode,opts.shellMode,interactive);
     if(opts.progress!==undefined)progress=clamp(opts.progress);
@@ -594,11 +645,7 @@
     if(opts.targetY!==undefined)target.y=opts.targetY??P.camera.target[1];
     if(opts.targetZ!==undefined)target.z=opts.targetZ??P.camera.target[2];
     if(opts.focus!==undefined)setFocus(opts.focus);
-    if(opts.shellOpacityScale!==undefined){
-      if(!shellSupported || !Number.isFinite(opts.shellOpacityScale) ||
-        opts.shellOpacityScale<0 || opts.shellOpacityScale>1)throw Error('外壳透明倍率无效');
-      shellOpacityOverride=opts.shellOpacityScale;
-    }
+    if(opts.shellOpacityScale!==undefined)shellOpacityOverride=opts.shellOpacityScale;
     if(sectionSupported&&typeof opts.section==='boolean'&&opts.section!==section)setSection(opts.section);
     setFilters(opts);
     setClean(opts.clean===true);
@@ -610,40 +657,64 @@
       ...(shellSupported?{shellMode:built.getShellMode(),shellOpacityScale:opacityScale(),shellParts:[...shellParts]}:{}),
       ...(sectionSupported?{section}:{}),...partFilter.summary()};
   }
-  function inspect(opts={}){
-    beginInteraction();
-    applyView(opts,true);
-    if(clean && $('sources').open)$('sources').close();
-    updateMode();draw();
-    return {...viewResult(),...(opts.audit?{audit:audit()}: {})};
+  function validateView(opts){
+    if(!opts || typeof opts!=='object' || Array.isArray(opts))throw Error('视图参数须为对象');
+    if(opts.mode!==undefined && !Object.hasOwn(modeNames,opts.mode))throw Error('未知视图模式 '+opts.mode);
+    if(opts.shellMode!==undefined && (!shellSupported || !shellModes.includes(opts.shellMode)))
+      throw Error('模型不支持外壳状态：'+opts.shellMode);
+    if(opts.focus!==undefined){
+      if(!validFocus(opts.focus))throw Error('焦点 ID 无效');
+      if(!focusSupported && opts.focus!==null)throw Error('模型未提供焦点控制（setFocus）');
+    }
+    const unit=value=>Number.isFinite(value) && value>=0 && value<=1;
+    const nullable=value=>value===null || Number.isFinite(value);
+    const parts=value=>Array.isArray(value) && value.every(id=>typeof id==='string' && id.trim());
+    const validators={progress:unit,yaw:Number.isFinite,pitch:Number.isFinite,
+      zoom:value=>Number.isFinite(value) && value>0,targetY:nullable,targetZ:nullable,
+      shellOpacityScale:value=>shellSupported && unit(value),
+      section:value=>value===false || value===true && sectionSupported,
+      clean:value=>typeof value==='boolean',isolate:parts,hide:parts};
+    for(const [key,valid] of Object.entries(validators)){
+      if(opts[key]!==undefined && !valid(opts[key]))throw Error('视图参数 '+key+' 无效');
+    }
   }
-  const meshMaterials=mesh=>Array.isArray(mesh.material)?mesh.material:[mesh.material];
+  function inspect(opts={}){
+    validateView(opts);
+    const state=captureState();
+    let result;
+    try{
+      applyView(opts,true);
+      draw();
+      result={...viewResult(),...(opts.audit?{audit:audit()}: {})};
+    }catch(error){
+      try{restoreView(state);}
+      catch(rollback){throw new AggregateError([error,rollback],error.message+'，且视图恢复失败：'+rollback.message);}
+      throw error;
+    }
+    beginInteraction();
+    if(clean && $('sources').open)$('sources').close();
+    updateMode();
+    return result;
+  }
   function opaqueMesh(mesh){
     if(!draws(mesh))return false;
-    const {geometry}=mesh, positions=geometry?.getAttribute('position'), index=geometry?.getIndex();
-    if(!positions || positions.count<3 || !Number.isInteger(positions.count) || positions.isGLBufferAttribute)return false;
-    const total=index?.count??positions.count;
-    const {start,count}=geometry.drawRange;
-    const validRange=(start,count)=>Number.isInteger(start) && start>=0 &&
-      (count===Infinity || Number.isInteger(count) && count>=0);
-    if(!validRange(start,count) || !Number.isInteger(total))return false;
-    const end=Math.min(total,start+count);
-    const materials=meshMaterials(mesh);
-    const groups=Array.isArray(mesh.material)?geometry.groups:[{start:0,count:total,materialIndex:0}];
-    let rendered=false;
-    for(const group of groups){
-      if(!validRange(group.start,group.count))return false;
-      const first=Math.max(start,group.start), last=Math.min(end,group.start+group.count);
-      if(last-first<3 || !window.studioMaterialDrawable(mesh,group.materialIndex))continue;
-      const material=materials[group.materialIndex];
-      if(!material?.isMaterial || material.opacity!==1 || material.transparent || material.transmission>0)return false;
-      if(index)for(let i=first;i<last;i++){
-        const vertex=index.getX(i);
-        if(!Number.isInteger(vertex) || vertex<0 || vertex>=positions.count)return false;
-      }
-      rendered=true;
+    const drawing=window.studioDrawing;
+    const complete=drawing.description(mesh,material=>drawing.isDrawableMat(material) &&
+      material.isMaterial && material.opacity===1 && !material.transparent && !(material.transmission>0));
+    if(!complete)return false;
+    const {start,end,total,ranges,position,index}=complete;
+    if(start!==0 || end!==total || total<3 || total%3!==0)return false;
+    let covered=0;
+    for(const range of ranges.sort((a,b)=>a.from-b.from)){
+      if(range.from%3!==0 || range.to%3!==0 || range.from>covered)return false;
+      covered=Math.max(covered,range.to);
     }
-    return rendered;
+    if(covered!==total)return false;
+    if(index)for(let i=0;i<total;i++){
+      const vertex=drawing.vertexIndex(complete,i);
+      if(!Number.isInteger(vertex) || vertex<0 || vertex>=position.count)return false;
+    }
+    return drawing.visitTriangles(mesh,complete,()=>true);
   }
   function assertShellCoverage(){
     if(!shellParts.length)return;
@@ -737,7 +808,7 @@
             if(!mesh.isMesh)return;
             if(mesh.name===id)named.push(mesh);
             if(meshOwner(mesh)!==id)return;
-            if(visibleHierarchy(mesh) && window.studioMaterialDrawable(mesh))members.push(mesh);
+            if(visibleHierarchy(mesh))members.push(mesh);
           });
           const meshes=spec.type==='radial-ribs' || !named.length ? members : named;
           if(!meshes.length || meshes.some(mesh=>!opaqueMesh(mesh)))

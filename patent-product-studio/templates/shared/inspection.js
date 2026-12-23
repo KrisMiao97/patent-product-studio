@@ -1,4 +1,5 @@
-/* Shared camera convention for the Y-up studio templates. */
+/* Shared camera and draw geometry conventions for the Y-up studio templates. */
+(() => {
 window.studioOrbit = function (camera, target, yaw, pitch, radius) {
   const polar = Math.abs(pitch) === Math.PI / 2;
   const distance = polar ? 0 : Math.cos(pitch) * radius;
@@ -15,13 +16,72 @@ window.studioAxes = function (camera) {
   return [0,4,8].map(i => [view[i], -view[i+1]]);
 };
 
-window.studioMaterialDrawable = function (object, materialIndex) {
-  const material = object.material;
-  if (material === undefined) return true;
-  const visible = item => item && item.visible !== false && (!item.transparent || item.opacity > 0);
-  if (!Array.isArray(material)) return Boolean(visible(material));
-  return materialIndex === undefined ? material.some(visible) : Boolean(visible(material[materialIndex]));
-};
+const isDrawableMat = mat => Boolean(mat && mat.visible !== false && (!mat.transparent || mat.opacity > 0));
+const isDrawableObject = object => object.isMesh || object.isLine || object.isPoints || object.isSprite;
+const validRange = (start, count) => Number.isInteger(start) && start >= 0 &&
+  (count === Infinity || Number.isInteger(count) && count >= 0);
+const finite = point => Number.isFinite(point.x) && Number.isFinite(point.y) && Number.isFinite(point.z);
+
+function hierarchyVisible(object) {
+  for (let item = object; item; item = item.parent) if (item.visible !== true) return false;
+  return true;
+}
+
+function description(object, accepts = isDrawableMat) {
+  const {geometry, material} = object;
+  if (!isDrawableObject(object) || !material || !hierarchyVisible(object) ||
+      object.isMesh && typeof object.getVertexPosition!=='function') return null;
+  if (object.isInstancedMesh && (!Number.isInteger(object.count) || object.count<1 ||
+      object.count>object.instanceMatrix.count)) return null;
+  const position = geometry?.getAttribute('position'), index = geometry?.index;
+  if (!Number.isInteger(position?.count) || position.count < 1 || position.isGLBufferAttribute) return null;
+  const total = index?.count ?? position.count;
+  const {start, count} = geometry.drawRange;
+  if (!Number.isInteger(total) || index && typeof index.getX!=='function' || !validRange(start, count)) return null;
+  const end = Math.min(total, start + count);
+  const groups = Array.isArray(material) ? geometry.groups : [{start:0,count:total,materialIndex:0}];
+  const ranges = [];
+  for (const group of groups) {
+    const mat = Array.isArray(material) ? material[group.materialIndex] : material;
+    if (!accepts(mat) || !validRange(group.start, group.count)) continue;
+    const from = Math.max(start, group.start), to = Math.min(end, group.start + group.count);
+    if (from < to) ranges.push({from, to, material:mat});
+  }
+  return {position, index, total, start, end, ranges};
+}
+
+function vertexIndex(drawing, offset) {
+  return drawing.index ? drawing.index.getX(offset) : offset;
+}
+
+function visitTriangles(object, drawing, visit) {
+  if (!drawing) return false;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const ab = new THREE.Vector3(), ac = new THREE.Vector3();
+  const validIndex = index => Number.isInteger(index) && index >= 0 && index < drawing.position.count;
+  for (const {from,to,material} of drawing.ranges) {
+    for (let i = from; i + 2 < to; i += 3) {
+      const ia=vertexIndex(drawing,i), ib=vertexIndex(drawing,i+1), ic=vertexIndex(drawing,i+2);
+      if (!validIndex(ia) || !validIndex(ib) || !validIndex(ic)) continue;
+      object.getVertexPosition(ia,a);
+      object.getVertexPosition(ib,b);
+      object.getVertexPosition(ic,c);
+      if (!finite(a) || !finite(b) || !finite(c)) continue;
+      const area = ab.subVectors(b,a).cross(ac.subVectors(c,a)).lengthSq();
+      if (Number.isFinite(area) && area>1e-24 && visit(a,b,c,material)) return true;
+    }
+  }
+  return false;
+}
+
+function isDrawable(object) {
+  const drawing = description(object);
+  if (!drawing) return false;
+  if (object.isMesh) return visitTriangles(object,drawing,()=>true);
+  return drawing.ranges.some(({from,to})=>to-from >= (object.isLine ? 2 : 1));
+}
+
+window.studioDrawing = {description,isDrawable,isDrawableMat,hierarchyVisible,vertexIndex,visitTriangles};
 
 window.studioPartFilter = function (root) {
   let isolate = new Set(), hide = new Set();
@@ -32,7 +92,6 @@ window.studioPartFilter = function (root) {
     callback(object, part, hidden);
     for (const child of object.children) visit(child, part, hidden, callback);
   }
-  const drawable = object => object.isMesh || object.isLine || object.isPoints || object.isSprite;
   return {
     set(options) {
       isolate = new Set(options.isolate);
@@ -45,7 +104,7 @@ window.studioPartFilter = function (root) {
     apply() {
       if (!isolate.size && !hide.size) return;
       visit(root, null, false, (object, part, hidden) => {
-        if (object.visible && drawable(object) && (hidden || (isolate.size && !isolate.has(part)))) {
+        if ((hidden || (isolate.size && !isolate.has(part))) && isDrawable(object)) {
           overridden.set(object, object.visible);
           object.visible = false;
         }
@@ -56,14 +115,11 @@ window.studioPartFilter = function (root) {
       visit(root, null, false, (object, part) => {
         if (!part) return;
         parts[part] ??= false;
-        if (!drawable(object) || !window.studioMaterialDrawable(object)) return;
-        for (let ancestor = object; ancestor; ancestor = ancestor.parent) {
-          if (ancestor.visible !== true) return;
-        }
-        parts[part] = true;
+        if (!parts[part] && isDrawable(object)) parts[part] = true;
       });
       const unknownParts = [...new Set([...isolate, ...hide])].filter(id => !Object.hasOwn(parts, id));
       return {parts, isolate: [...isolate], hide: [...hide], unknownParts};
     }
   };
 };
+})();

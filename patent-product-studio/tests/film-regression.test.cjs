@@ -397,6 +397,24 @@ test('棚拍短片完整编码和解码，非空 shots 通过真实模型边距�
   product.chapters=product.chapters.slice(0,1);
   const shot={id:'hinge',from:0,to:1,parts:['fixed','moving','pin'],margin:8,checkpoints:[.5]};
   await fs.writeFile(fixture.product,[head,JSON.stringify(product),build].join(delimiter));
+  await fs.appendFile(fixture.product,`
+    {
+      const build=PRODUCT.build;
+      PRODUCT.build=function(T){
+        const result=build.call(this,T);
+        if(new URLSearchParams(location.search).has('outliers')){
+          const empty=new T.Mesh(new T.BoxGeometry(100,100,100),new T.MeshStandardMaterial());
+          empty.position.set(5000,-3000,4000);
+          empty.geometry.setDrawRange(0,0);
+          const otherLayer=new T.Mesh(new T.BoxGeometry(150,150,150),empty.material);
+          otherLayer.position.set(-6000,-5000,-4000);
+          otherLayer.layers.set(3);
+          result.root.add(empty,otherLayer);
+        }
+        return result;
+      };
+    }
+  `);
   const manifestFile=path.join(fixture.directory,'delivery.json');
   const manifest=JSON.parse(await fs.readFile(manifestFile,'utf8'));
   await fs.writeFile(manifestFile,JSON.stringify({...manifest,shots:[shot]}));
@@ -417,6 +435,48 @@ test('棚拍短片完整编码和解码，非空 shots 通过真实模型边距�
   const {browser,detail}=await launchBrowser();
   assert.ok(browser,detail);
   try {
+    const page=await browser.newPage({offline:true,viewport:{width,height}});
+    await page.addInitScript(()=>{
+      Object.defineProperty(window,'THREE',{configurable:true,set(T){
+        Object.defineProperty(window,'THREE',{value:T,writable:true,configurable:true});
+        let Renderer;
+        Object.defineProperty(T,'WebGLRenderer',{configurable:true,get:()=>Renderer,set(Original){
+          Renderer=class extends Original {
+            constructor(...options){
+              super(...options);
+              const draw=this.render;
+              this.render=(scene,camera)=>{
+                draw.call(this,scene,camera);
+                if(this.domElement.isConnected)window.fixtureStage={renderer:this,scene};
+              };
+            }
+          };
+        }});
+      }});
+    });
+    const filmUrl=pathToFileURL(fixture.entry).href+'?film=1';
+    async function stageState(url){
+      await page.goto(url);
+      return page.evaluate(async()=>{
+        await productStudio.renderAt(0);
+        const {renderer,scene}=window.fixtureStage;
+        const floor=scene.getObjectByName('studioFloor');
+        let key;
+        scene.traverse(object=>{if(object.isDirectionalLight && object.castShadow)key=object;});
+        const camera=key.shadow.camera;
+        return {path:productStudio.inspect().renderPath,enabled:renderer.shadowMap.enabled,
+          resolution:key.shadow.mapSize.toArray(),map:[key.shadow.map.width,key.shadow.map.height],
+          floor:floor.position.toArray(),footprint:floor.children.map(mesh=>mesh.scale.toArray()),
+          bounds:[camera.left,camera.right,camera.top,camera.bottom,camera.near,camera.far]};
+      });
+    }
+    const stage=await stageState(filmUrl);
+    assert.equal(stage.path,'studio');
+    assert.equal(stage.enabled,true);
+    assert.deepEqual(stage.resolution,[1024,1024]);
+    assert.deepEqual(stage.map,[1024,1024]);
+    assert.deepEqual(await stageState(filmUrl+'&outliers=1'),stage);
+    await page.close();
     const timing={...clip,frameCount:clip.frames};
     const checked=await checkShots(browser,fixture.entry,'single',product.chapters,timing,[shot]);
     assert.deepEqual(checked.issues,[]);
@@ -473,17 +533,41 @@ test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜�
       outer.name='rotated-cylinder';
       outer.userData.part='pin';
       root.add(outer);
-      const shell=StudioStage.createShellController(T,outer,{initialMode:'hidden'});
+      const instances=new T.InstancedMesh(new T.BoxGeometry(1,1,1),outer.material,2);
+      instances.setMatrixAt(0,new T.Matrix4().makeTranslation(-5,0,0));
+      instances.setMatrixAt(1,new T.Matrix4().makeTranslation(5,0,0));
+      instances.name='split-instances';
+      instances.userData.part='pin';
+      root.add(instances);
+      const shell=StudioStage.createShellController(T,root,{initialMode:'hidden'});
       const rear=new T.Mesh(new T.BoxGeometry(1,1,1),new T.MeshStandardMaterial());
       rear.position.set(0,0,-2).applyAxisAngle(new T.Vector3(0,1,0),-Math.PI/4);
       rear.userData.part='fixed';
       outer.add(rear);
+      const solid=new T.MeshStandardMaterial(), clear=new T.MeshStandardMaterial({transparent:true,opacity:0});
+      const front=new T.Mesh(new T.BoxGeometry(1,1,1),solid);
+      front.userData.part='moving';
+      front.position.z=2;
+      root.add(front);
+      const standard=front.geometry;
+      const partial=standard.clone();
+      const points=partial.getAttribute('position');
+      for(let i=0;i<points.count;i++)if(i<16 || i>=20)points.setX(i,points.getX(i)+150);
+      partial.setDrawRange(24,6);
+      standard.groups[4].materialIndex=0;
       return {root,...shell,setShellMode(mode){shell.setShellMode(mode);shell.setShellOpacityScale(1);},
         pose(mode,progress){
           shell.setShellOpacityScale(mode==='explode' && progress===1 ? 0 : 1);
+          const faces=window.fixtureFaces;
+          front.visible=Boolean(faces);
+          front.geometry=faces==='partial'?partial:standard;
+          standard.setDrawRange(0,faces==='masked'?6:Infinity);
+          front.material=faces==='masked'?[clear,solid]:faces==='sparse'?[solid,undefined]:
+            faces==='null'?null:faces==='undefined'?undefined:solid;
           return {pins:[['外壳内',[0,0,0],'pin',{mesh:'rotated-cylinder'}],
             ['旋转后外侧',[1.3,0,0],'pin',{mesh:'rotated-cylinder'}],
-            ['内件',[0,0,-2],'fixed']]};
+            ['内件',[0,0,-2],'fixed'],
+            ...(window.fixtureInstancePin?[['实例间隙',[0,0,0],'pin',{mesh:'split-instances'}]]:[])]};
         }};
     }
   };`].join(delimiter));
@@ -509,8 +593,14 @@ test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜�
     assert.equal(hidden.parts.fixed,true);
     assert.deepEqual(hidden.pins.map(pin=>pin[0]),['旋转后外侧','内件']);
     assert.ok(hidden.audit.geometryIssues.some(issue=>issue.type==='pinDrift' && issue.label==='旋转后外侧'));
+    assert.equal((await inspect({isolate:['fixed']})).parts.fixed,true);
+    await inspect({});
     await hit();
     assert.equal(await selected(),'fixed');
+    await page.evaluate(()=>{window.fixtureInstancePin=true;});
+    const instanced=await inspect({shellMode:'hidden',audit:true});
+    assert.ok(instanced.pins.some(pin=>pin[0]==='实例间隙'));
+    assert.ok(instanced.audit.geometryIssues.some(issue=>issue.label==='实例间隙' && issue.type==='pinDrift'));
     const zero=await inspect({mode:'explode',progress:1,shellMode:'solid'});
     assert.equal(zero.shellOpacityScale,0);
     assert.equal(zero.parts.pin,false);
@@ -520,6 +610,30 @@ test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜�
     assert.deepEqual((await checkShots(browser,fixture.entry,'single',product.chapters,timing,[shot])).issues,[]);
     await assert.rejects(checkShots(browser,fixture.entry,'single',product.chapters,timing,[{...shot,parts:['pin']}]),
       /找到全部关键件/);
+    const faces=mode=>page.evaluate(mode=>{window.fixtureFaces=mode;},mode);
+    await faces('sparse');
+    assert.equal((await inspect({mode:'whole',shellMode:'hidden'})).parts.moving,true);
+    await hit();
+    assert.equal(await selected(),'moving');
+    for(const mode of ['masked','null','undefined']){
+      await faces('sparse');
+      await inspect({});
+      await hit();
+      assert.equal(await selected(),'moving');
+      await faces(mode);
+      assert.equal((await inspect({})).parts.moving,false);
+      await hit();
+      assert.equal(await selected(),'fixed');
+    }
+    const original=await fs.readFile(fixture.product,'utf8');
+    const frontShot={...shot,parts:['moving']};
+    await fs.writeFile(fixture.product,original+"\nwindow.fixtureFaces='masked';\n");
+    await assert.rejects(checkShots(browser,fixture.entry,'single',product.chapters,timing,[frontShot]),/找到全部关键件/);
+    await fs.writeFile(fixture.product,original+"\nwindow.fixtureFaces='partial';\n");
+    const partial=await checkShots(browser,fixture.entry,'single',product.chapters,timing,[frontShot]);
+    assert.deepEqual(partial.issues,[]);
+    assert.ok(partial.shots[0].worst.margin>=frontShot.margin);
+    await fs.writeFile(fixture.product,original);
     const previous=await fs.readFile(fixture.entry,'utf8');
     const html=previous.replace(/<button id="studioShell"[^>]*>[^<]*<\/button>/,'');
     assert.notEqual(html,previous);

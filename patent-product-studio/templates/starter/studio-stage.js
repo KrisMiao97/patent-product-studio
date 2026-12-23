@@ -149,7 +149,7 @@
       for (let item = mesh; item && !part; item = item.parent) part = item.userData.part;
       if (typeof part === 'string' && part) shellParts.add(part);
       const original = mesh.material;
-      const clones = materialsOf(mesh).map(material => material.clone());
+      const clones = materialsOf(mesh).map(material => material?.clone());
       mesh.material = Array.isArray(original) ? clones : clones[0];
       entries.push({mesh, original, clones});
     });
@@ -158,6 +158,7 @@
       for (const {original, clones} of entries) {
         const originals = Array.isArray(original) ? original : [original];
         clones.forEach((material, i) => {
+          if(!material)return;
           const transparent = alpha < 1, transmission = originals[i].transmission===undefined
             ? undefined : mode === 'solid' ? 0 : originals[i].transmission;
           if (material.transparent !== transparent || material.transmission !== transmission) material.needsUpdate = true;
@@ -189,20 +190,31 @@
         disposed = true;
         for (const {mesh, original, clones} of entries) {
           if (mesh.material === (Array.isArray(original) ? clones : clones[0])) mesh.material = original;
-          clones.forEach(material => material.dispose());
+          clones.forEach(material => material?.dispose());
         }
       }
     };
   }
 
-  function modelBounds(T, root) {
-    const box = new T.Box3(), scratch = new T.Box3();
+  function modelBounds(T, root, camera) {
+    const box = new T.Box3(), point = new T.Vector3();
+    const world = new T.Matrix4(), instance = new T.Matrix4();
+    const drawing = window.studioDrawing;
     function visit(object) {
-      if (!object.visible || object.userData.auditIgnore === true) return;
-      if (object.isMesh && materialsOf(object).some(material => material?.visible && material.opacity > 0)) {
-        const owner = object.isInstancedMesh || object.isSkinnedMesh ? object : object.geometry;
-        owner.computeBoundingBox();
-        if (!owner.boundingBox.isEmpty()) box.union(scratch.copy(owner.boundingBox).applyMatrix4(object.matrixWorld));
+      if (object.visible!==true || object.userData.auditIgnore === true) return;
+      if (object.isMesh && camera.layers.test(object.layers)) {
+        const geometry=drawing.description(object);
+        const count=geometry ? object.isInstancedMesh ? object.count : 1 : 0;
+        for(let slot=0;slot<count;slot++){
+          world.copy(object.matrixWorld);
+          if(object.isInstancedMesh){object.getMatrixAt(slot,instance);world.multiply(instance);}
+          if(!world.elements.every(Number.isFinite))continue;
+          drawing.visitTriangles(object,geometry,(a,b,c)=>{
+            box.expandByPoint(point.copy(a).applyMatrix4(world));
+            box.expandByPoint(point.copy(b).applyMatrix4(world));
+            box.expandByPoint(point.copy(c).applyMatrix4(world));
+          });
+        }
       }
       object.children.forEach(visit);
     }
@@ -210,7 +222,7 @@
     return box;
   }
 
-  function install(T, renderer, scene, model, options, film) {
+  function install(T, renderer, scene, model, camera, options, film) {
     const resources = [];
     const stage = new T.Group();
     const floor = new T.Group();
@@ -227,7 +239,7 @@
       resources.push(environment);
       scene.environment = environment.texture;
       renderer.shadowMap.type = T.PCFSoftShadowMap;
-      const box = modelBounds(T, model);
+      const box = modelBounds(T, model, camera);
       const valid = !box.isEmpty() && [...box.min.toArray(), ...box.max.toArray()].every(Number.isFinite);
       const center = valid ? box.getCenter(new T.Vector3()) : new T.Vector3();
       const size = valid ? box.getSize(new T.Vector3()) : new T.Vector3(1, 1, 1);

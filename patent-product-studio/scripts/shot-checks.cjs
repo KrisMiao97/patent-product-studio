@@ -1,7 +1,11 @@
 const {pathToFileURL}=require('node:url');
+const path=require('node:path');
+const {existsSync}=require('node:fs');
 
 // Run after the real renderer. Read current vertices and matrices without changing the model.
 async function observeRenderer(page) {
+  const drawing=path.join(__dirname,'../templates/shared/inspection.js');
+  await page.addInitScript({path:existsSync(drawing)?drawing:path.join(__dirname,'../templates/shared--inspection.js')});
   await page.addInitScript(()=>{
     let three;
     const renders=new Map();
@@ -31,12 +35,6 @@ async function observeRenderer(page) {
       }
     });
     window.measureStudioComposition=parts=>{
-      // Previously generated pages do not carry the shared material helper.
-      const drawable=window.studioMaterialDrawable??(object=>{
-        const material=object.material;
-        return material===undefined || (Array.isArray(material)?material:[material]).some(item=>
-          item && item.visible!==false && (!item.transparent || item.opacity>0));
-      });
       const matches=[];
       for (const [canvas,{scene,camera}] of renders) {
         const rect=canvas.getBoundingClientRect();
@@ -46,18 +44,21 @@ async function observeRenderer(page) {
         function measure(object,id) {
           if (object.visible!==true) return;
           id=object.userData.part || id;
-          if (object.isMesh && Object.hasOwn(bounds,id) && camera.layers.test(object.layers) && drawable(object)) {
-            if (object.isInstancedMesh) throw Error('实例化关键件需提供非实例的拍摄检查对象：'+id);
+          if (object.isMesh && Object.hasOwn(bounds,id) && camera.layers.test(object.layers)) {
+            const drawing=window.studioDrawing.description(object);
             const transform=new THREE.Matrix4().multiplyMatrices(viewProjection,object.matrixWorld);
-            const position=object.geometry.getAttribute('position');
             const point=new THREE.Vector3();
-            for (let i=0;i<position.count;i++) {
-              object.getVertexPosition(i,point).applyMatrix4(transform);
+            const box=bounds[id];
+            function project(vertex) {
+              point.copy(vertex).applyMatrix4(transform);
               const x=(point.x+1)*rect.width/2, y=(1-point.y)*rect.height/2;
-              const box=bounds[id];
               box[0]=Math.min(box[0],x); box[1]=Math.min(box[1],y);
               box[2]=Math.max(box[2],x); box[3]=Math.max(box[3],y);
             }
+            window.studioDrawing.visitTriangles(object,drawing,(a,b,c)=>{
+              if (object.isInstancedMesh) throw Error('实例化关键件需提供非实例的拍摄检查对象：'+id);
+              project(a);project(b);project(c);
+            });
           }
           for (const child of object.children) measure(child,id);
         }
