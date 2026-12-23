@@ -119,6 +119,8 @@ window.studioDrawing = {description,isDrawable,isDrawableMat,hierarchyVisible,ve
 window.studioPartFilter = function (root) {
   let isolate = new Set(), hide = new Set();
   const overridden = new Map();
+  const overriddenMaterials = new Map();
+  let hiddenMaterial;
   function visit(object, part, hidden, callback) {
     part = object.userData.part || part;
     hidden = hidden || hide.has(part);
@@ -133,13 +135,24 @@ window.studioPartFilter = function (root) {
     restore() {
       for (const [object, visible] of overridden) object.visible = visible;
       overridden.clear();
+      for (const [object, material] of overriddenMaterials) object.material = material;
+      overriddenMaterials.clear();
     },
     apply() {
       if (!isolate.size && !hide.size) return;
       visit(root, null, false, (object, part, hidden) => {
         if (object.visible && isDrawableObject(object) && (hidden || (isolate.size && !isolate.has(part)))) {
-          overridden.set(object, object.visible);
-          object.visible = false;
+          if (!object.children?.length) {
+            overridden.set(object, object.visible);
+            object.visible = false;
+          } else {
+            if (!hiddenMaterial) {
+              hiddenMaterial = window.THREE?.Material ? new window.THREE.Material() : {isMaterial:true};
+              hiddenMaterial.visible = false;
+            }
+            if (!overriddenMaterials.has(object)) overriddenMaterials.set(object, object.material);
+            object.material = hiddenMaterial;
+          }
         }
       });
     },

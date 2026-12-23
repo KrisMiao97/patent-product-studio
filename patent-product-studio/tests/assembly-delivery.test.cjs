@@ -156,11 +156,9 @@ test('装配与驱动验收要求规定样本数和完整的有限度量',async 
   const axial={...spec,type:'axial-exit'};
   const exit={sampleCount:101,firstFailure:null,minClearance:.1,
     last:{ok:true,overlap:-1,remaining:-1,clearance:null,movedSideways:0}};
-  for(const minClearance of [.1,null]){
-    const received=await checkAssembly(response({...exit,minClearance}),[axial]);
-    assert.deepEqual(received.issues,[]);
-    assert.deepEqual(received.samples[0].last,exit.last);
-  }
+  const received=await checkAssembly(response(exit),[axial]);
+  assert.deepEqual(received.issues,[]);
+  assert.deepEqual(received.samples[0].last,exit.last);
   const ribs={...spec,to:0,type:'radial-ribs',centers:[[0,0]],minRibsPerCenter:1};
   const ribResult={sampleCount:1,firstFailure:null,last:{ok:true,centerCounts:[1]}};
   assert.equal((await checkAssembly(response(ribResult),[ribs])).issues.length,0);
@@ -170,6 +168,7 @@ test('装配与驱动验收要求规定样本数和完整的有限度量',async 
     [spec,{...contact,last:{ok:true,gap:-1,projectedContact:true}}],
     [spec,{...contact,last:{...last,projectedContact:false}}],
     [axial,{...exit,minClearance:-1}],
+    [axial,{...exit,minClearance:null}],
     [axial,{...exit,minClearance:NaN}],
     [axial,{...exit,last:{...exit.last,remaining:1}}],
     [axial,{...exit,last:{...exit.last,overlap:NaN}}],
@@ -186,8 +185,10 @@ test('装配与驱动验收要求规定样本数和完整的有限度量',async 
   }
   const signedExit=await checkAssembly(response({...exit,last:{...exit.last,exited:true}}),[axial]);
   assert.deepEqual(signedExit.samples[0].last,{...exit.last,exited:true});
-  const axialFailure={...exit,firstFailure:{ok:false,progress:.5,issue:'尚未退出指定端便发生横移'}};
-  assert.match((await checkAssembly(response(axialFailure),[axial])).issues[0],/尚未退出指定端便发生横移/);
+  const axialFailure={...exit,minClearance:null,firstFailure:{ok:false,progress:.5,issue:'尚未退出指定端便发生横移'}};
+  const failedExit=await checkAssembly(response(axialFailure),[axial]);
+  assert.match(failedExit.issues[0],/尚未退出指定端便发生横移/);
+  assert.equal(failedExit.samples[0].minClearance,null);
   const historicalEnd=.1+(.3-.1)*100/100;
   const roundingContact={...contact,last:{...last,progress:historicalEnd},worstProgress:historicalEnd};
   assert.equal((await checkAssembly(response(roundingContact),[{...spec,from:.1,to:.3}])).issues.length,0);

@@ -100,7 +100,7 @@ function validAssemblyResult(spec,result) {
       (clearance==null || Number.isFinite(clearance)) &&
       (minClearance===null || Number.isFinite(minClearance)) &&
       (exited===undefined || typeof exited==='boolean') && (!passed ||
-        remaining<=tolerance && (minClearance===null || minClearance>=-tolerance) && exited!==false);
+        remaining<=tolerance && Number.isFinite(minClearance) && minClearance>=-tolerance && exited!==false);
   }
   if (spec.type==='radial-ribs') {
     const {centerCounts}=last;

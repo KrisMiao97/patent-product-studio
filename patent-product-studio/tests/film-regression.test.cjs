@@ -676,8 +676,10 @@ test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜�
     assert.equal(hidden.parts.fixed,true);
     assert.deepEqual(hidden.pins.map(pin=>pin[0]),['旋转后外侧','内件']);
     assert.ok(hidden.audit.geometryIssues.some(issue=>issue.type==='pinDrift' && issue.label==='旋转后外侧'));
-    assert.equal((await inspect({isolate:['fixed']})).parts.fixed,false);
-    assert.equal((await inspect({})).parts.fixed,true);
+    const isolated=await inspect({shellMode:'solid',isolate:['fixed']});
+    assert.equal(isolated.parts.pin,false);
+    assert.equal(isolated.parts.fixed,true);
+    assert.equal((await inspect({shellMode:'hidden'})).parts.fixed,true);
     await hit();
     assert.equal(await selected(),'fixed');
     await page.evaluate(()=>{window.fixtureInstancePin=true;});
@@ -722,6 +724,16 @@ test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜�
     assert.equal(await frontVisible(),false);
     await inspect({});
     assert.equal(await frontVisible(),true);
+    const wireParent=await page.evaluate(()=>{
+      const parent=window.fixtureFront, wire=parent.material, child=new THREE.Object3D();
+      parent.add(child);
+      productStudio.inspect({hide:['moving']});
+      const masked=parent.visible && parent.material.visible===false && wire.visible && wire.wireframe;
+      productStudio.inspect({});
+      child.removeFromParent();
+      return {masked,restored:parent.material===wire};
+    });
+    assert.deepEqual(wireParent,{masked:true,restored:true});
     const original=await fs.readFile(fixture.product,'utf8');
     const frontShot={...shot,parts:['moving']};
     for(const mode of ['masked','zero','depth','wire','discarded']){

@@ -739,7 +739,8 @@
     if(!draws(mesh))return null;
     const drawing=window.studioDrawing;
     const geometry=drawing.description(mesh,mat=>
-      drawing.isDrawableMat(mat) && !mat.transparent && mat.opacity>=1);
+      drawing.isDrawableMat(mat) && !mat.transparent && mat.opacity>=1 &&
+      !(Number.isFinite(mat.transmission) && mat.transmission>0));
     if(!geometry || !completeFaceRanges(geometry))return null;
     if(geometry.index)for(let i=0;i<geometry.total;i++){
       const vertex=drawing.vertexIndex(geometry,i);
