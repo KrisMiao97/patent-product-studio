@@ -414,13 +414,15 @@ test('棚拍短片完整编码和解码，非空 shots 通过真实模型边距�
           zero.scale.setScalar(0);
           const depth=new T.Mesh(zero.geometry,new T.MeshStandardMaterial({colorWrite:false}));
           const wire=new T.Mesh(zero.geometry,new T.MeshStandardMaterial({wireframe:true}));
+          const discarded=new T.Mesh(zero.geometry,new T.MeshStandardMaterial({transparent:true,opacity:.25,alphaTest:.5}));
           depth.position.set(-5000,-6000,3000);
           wire.position.set(6000,-7000,-5000);
-          result.root.add(empty,otherLayer,zero,depth,wire);
+          discarded.position.set(7500,-8000,-4500);
+          result.root.add(empty,otherLayer,zero,depth,wire,discarded);
         }
         return result;
       };
-      if(new URLSearchParams(location.search).has('film')){
+      if(new URLSearchParams(location.search).get('film')==='1'){
         const Renderer=THREE.WebGLRenderer;
         let rendered;
         THREE.WebGLRenderer=class extends Renderer {
@@ -519,7 +521,7 @@ test('棚拍短片完整编码和解码，非空 shots 通过真实模型边距�
   } finally { await browser.close(); }
   const viewer=path.join(fixture.directory,'viewer.js');
   await fs.appendFile(viewer,
-    '\nif(new URLSearchParams(location.search).has("film"))window.productStudio={duration:productStudio.duration,renderAt:productStudio.renderAt};\n'+
+    '\nif(new URLSearchParams(location.search).get("film")==="1")window.productStudio={duration:productStudio.duration,renderAt:productStudio.renderAt};\n'+
     'else delete window.productStudio;delete window.PRODUCT;\n');
   const verifier=path.join(root,'scripts/verify_delivery.cjs');
   const output=path.join(temp,'legacy-film');
@@ -598,7 +600,10 @@ test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜�
       outer.add(rear);
       const solid=new T.MeshStandardMaterial(), clear=new T.MeshStandardMaterial({transparent:true,opacity:0});
       const depth=new T.MeshStandardMaterial({colorWrite:false}),wire=new T.MeshStandardMaterial({wireframe:true});
+      const discarded=new T.MeshStandardMaterial({transparent:true,opacity:.25,alphaTest:.5});
+      const translucent=new T.MeshStandardMaterial({transparent:true,opacity:.44,alphaTest:0});
       const front=new T.Mesh(new T.BoxGeometry(1,1,1),solid);
+      window.fixtureFront=front;
       front.userData.part='moving';
       front.position.z=2;
       root.add(front);
@@ -617,7 +622,8 @@ test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜�
           front.geometry=faces==='partial'?partial:standard;
           standard.setDrawRange(0,faces==='masked'?6:Infinity);
           front.material=faces==='masked'?[clear,solid]:faces==='sparse'?[solid,undefined]:
-            faces==='null'?null:faces==='undefined'?undefined:faces==='depth'?depth:faces==='wire'?wire:solid;
+            faces==='null'?null:faces==='undefined'?undefined:
+            ({depth,wire,discarded,translucent})[faces]??solid;
           return {pins:[['外壳内',[0,0,0],'pin',{mesh:'rotated-cylinder'}],
             ['旋转后外侧',[1.3,0,0],'pin',{mesh:'rotated-cylinder'}],
             ['内件',[0,0,-2],'fixed'],
@@ -670,8 +676,8 @@ test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜�
     assert.equal(hidden.parts.fixed,true);
     assert.deepEqual(hidden.pins.map(pin=>pin[0]),['旋转后外侧','内件']);
     assert.ok(hidden.audit.geometryIssues.some(issue=>issue.type==='pinDrift' && issue.label==='旋转后外侧'));
-    assert.equal((await inspect({isolate:['fixed']})).parts.fixed,true);
-    await inspect({});
+    assert.equal((await inspect({isolate:['fixed']})).parts.fixed,false);
+    assert.equal((await inspect({})).parts.fixed,true);
     await hit();
     assert.equal(await selected(),'fixed');
     await page.evaluate(()=>{window.fixtureInstancePin=true;});
@@ -692,7 +698,7 @@ test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜�
     assert.equal((await inspect({mode:'whole',shellMode:'hidden'})).parts.moving,true);
     await hit();
     assert.equal(await selected(),'moving');
-    for(const mode of ['masked','null','undefined','zero','depth','wire']){
+    for(const mode of ['masked','null','undefined','zero','depth','wire','discarded']){
       await faces('sparse');
       await inspect({});
       await hit();
@@ -702,9 +708,23 @@ test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜�
       await hit();
       assert.equal(await selected(),'fixed');
     }
+    await faces('translucent');
+    assert.equal((await inspect({})).parts.moving,true);
+    await hit();
+    assert.equal(await selected(),'moving');
+    await faces('wire');
+    assert.equal((await inspect({})).parts.moving,false);
+    const frontVisible=()=>page.evaluate(()=>window.fixtureFront.visible);
+    assert.equal(await frontVisible(),true);
+    await inspect({hide:['moving']});
+    assert.equal(await frontVisible(),false);
+    await inspect({isolate:['fixed']});
+    assert.equal(await frontVisible(),false);
+    await inspect({});
+    assert.equal(await frontVisible(),true);
     const original=await fs.readFile(fixture.product,'utf8');
     const frontShot={...shot,parts:['moving']};
-    for(const mode of ['masked','zero','depth','wire']){
+    for(const mode of ['masked','zero','depth','wire','discarded']){
       await fs.writeFile(fixture.product,original+'\nwindow.fixtureFaces='+JSON.stringify(mode)+';\n');
       await assert.rejects(checkShots(browser,fixture.entry,'single',product.chapters,timing,[frontShot]),/找到全部关键件/);
     }
@@ -712,6 +732,8 @@ test('隐藏外壳允许点到内件，保留旋转圆柱错绑点并拒绝镜�
     const partial=await checkShots(browser,fixture.entry,'single',product.chapters,timing,[frontShot]);
     assert.deepEqual(partial.issues,[]);
     assert.ok(partial.shots[0].worst.margin>=frontShot.margin);
+    await fs.writeFile(fixture.product,original+"\nwindow.fixtureFaces='translucent';\n");
+    assert.deepEqual((await checkShots(browser,fixture.entry,'single',product.chapters,timing,[frontShot])).issues,[]);
     await fs.writeFile(fixture.product,original);
     const previous=await fs.readFile(fixture.entry,'utf8');
     const html=previous.replace(/<button id="studioShell"[^>]*>[^<]*<\/button>/,'');

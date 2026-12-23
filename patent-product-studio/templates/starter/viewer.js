@@ -139,8 +139,11 @@
   }
   const shellButton=$('studioShell');
   let shellMode=initialShellMode, shellOpacityOverride=null, preWorkShellMode=null;
-  let renderRequest=0;
-  function invalidateRender(){return ++renderRequest;}
+  let renderRequest=0, pendingPlayback=null;
+  function invalidateRender(){
+    pendingPlayback=null;
+    ++renderRequest;
+  }
   function syncShell(){
     if(!shellButton || !shellSupported)return;
     shellButton.textContent=shellLabels[shellMode];
@@ -552,16 +555,18 @@
   }
   const decodedPlates=new Map();
   async function renderAt(seconds){
-    const request=invalidateRender();
-    const wasPlaying=playing;
+    const request=++renderRequest;
+    pendingPlayback??=playing;
     stop();
     try{
       return await renderFrame(seconds,request);
     }catch(error){
-      if(wasPlaying && request===renderRequest){
+      if(request===renderRequest && pendingPlayback){
         playing=true;last=performance.now();sync();raf=requestAnimationFrame(tick);
       }
       throw error;
+    }finally{
+      if(request===renderRequest)pendingPlayback=null;
     }
   }
   async function renderFrame(seconds,request){
@@ -733,8 +738,9 @@
   function measurementDrawing(mesh){
     if(!draws(mesh))return null;
     const drawing=window.studioDrawing;
-    const geometry=drawing.description(mesh);
-    if(!geometry)return null;
+    const geometry=drawing.description(mesh,mat=>
+      drawing.isDrawableMat(mat) && !mat.transparent && mat.opacity>=1);
+    if(!geometry || !completeFaceRanges(geometry))return null;
     if(geometry.index)for(let i=0;i<geometry.total;i++){
       const vertex=drawing.vertexIndex(geometry,i);
       if(!Number.isInteger(vertex) || vertex<0 || vertex>=geometry.position.count)return null;
@@ -860,7 +866,7 @@
     const drawing=window.studioDrawing;
     const geometry=measurementDrawing(mesh);
     const missing=()=>Error('装配目标未以不透明网格参与采样：'+id+'，须提供完整的有效实体面');
-    if(!geometry || !completeFaceRanges(geometry) || mesh.isInstancedMesh || mesh.isSkinnedMesh ||
+    if(!geometry || mesh.isInstancedMesh || mesh.isSkinnedMesh ||
       mesh.isBatchedMesh || mesh.morphTargetInfluences?.length)throw missing();
     const indices=[], positions=[], map=new Map(), witnesses=[];
     function copy(index,world,local){

@@ -31,7 +31,7 @@
 
 `build(T)` 返回 `setShellMode/getShellMode` 即启用外壳按钮。可用 `StudioStage.createShellController(T,group,{initialMode,opacity})`，它另有 `setShellOpacityScale/getShellOpacityScale`、`shellParts` 及 `dispose`。也可自定义并用 `shellParts` 或 `getShellParts()` 登记部件 ID。按钮循环 `translucent → solid → hidden`，进入原理时默认透视，离开时恢复先前状态，文案可用 `shellLabels` 覆写。验收逐姿态检查登记外壳能以实体参与测量。
 
-`studies[].tier` 和 `parts[].group` 按连续段分组。观察点可用 `section`、`shellMode` 和 `[yaw,pitch,zoom,targetY?,targetZ?]`，镜头支持 `targetZ` 和 `shellMode`。实现 `build(T).setFocus(id)` 后才能给观察点、镜头和截图指定焦点，传 `null` 清除。截图选项为 `--shell-mode`、`--target-z`、`--focus`，批量键为 `shellMode`、`targetZ`、`focus`。隐藏、剖视或过滤后的截图审计标为 `view-subset`。装配测量采样实际绘制且写色的非退化实体面，并核对已声明回执字段的一致性。装配目标须完整绘制，临时网格只保留有效面的顶点。
+`studies[].tier` 和 `parts[].group` 按连续段分组。观察点可用 `section`、`shellMode` 和 `[yaw,pitch,zoom,targetY?,targetZ?]`，镜头支持 `targetZ` 和 `shellMode`。实现 `build(T).setFocus(id)` 后才能给观察点、镜头和截图指定焦点，传 `null` 清除。截图选项为 `--shell-mode`、`--target-z`、`--focus`，批量键为 `shellMode`、`targetZ`、`focus`。隐藏、剖视或过滤后的截图审计标为 `view-subset`。装配按实心写色的实绘三角面采样，兼容旋转体极点，排除不写色、线框与透明丢片材质。交付脚本面向常规页面与受信任模板，核对样本数、有限指标、容差与失败记录结构。
 
 ## 通用单产品如何共用技术结论和阅读清单
 

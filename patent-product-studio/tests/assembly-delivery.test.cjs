@@ -67,7 +67,8 @@ test('轴向脱开后可以抬升，提前横移和实心插接分别失败',asy
   assert.equal(good.firstFailure,null);
   const received=await checkAssembly({evaluate:async()=>good},[rule]);
   assert.deepEqual(received.issues,[]);
-  assert.equal(received.samples[0].last.exited,true);
+  assert.deepEqual(received.samples[0].last,good.last);
+  assert.ok(received.samples[0].last.remaining<=rule.tolerance);
   assert.equal(received.samples[0].last.clearance,null);
   assert.match(measure(T,root,pose(.1),rule).firstFailure.issue,/横移/);
   bore.geometry.dispose();
@@ -144,7 +145,7 @@ test('装配与驱动验收要求规定样本数和完整的有限度量',async 
   const response=result=>({evaluate:async()=>result});
   const last={ok:true,gap:0,projectedContact:true};
   const contact={sampleCount:101,firstFailure:null,last,worstGap:0};
-  for(const invalid of [{},{last,firstFailure:null,worstGap:0},{...contact,worstGap:NaN},
+  for(const invalid of [{},{last,firstFailure:null,worstGap:0},{...contact,sampleCount:1},{...contact,worstGap:NaN},
     {...contact,last:{...last,gap:NaN}},{...contact,firstFailure:{}},{...contact,firstFailure:undefined},
     {...contact,last:{ok:false,gap:2,projectedContact:true}}]){
     const result=await checkAssembly(response(invalid),[spec]);
@@ -155,44 +156,38 @@ test('装配与驱动验收要求规定样本数和完整的有限度量',async 
   const axial={...spec,type:'axial-exit'};
   const exit={sampleCount:101,firstFailure:null,minClearance:.1,
     last:{ok:true,overlap:-1,remaining:-1,clearance:null,movedSideways:0}};
-  assert.equal((await checkAssembly(response(exit),[axial])).issues.length,0);
-  assert.match((await checkAssembly(response({...exit,minClearance:null}),[axial])).issues[0],/缺少/);
+  for(const minClearance of [.1,null]){
+    const received=await checkAssembly(response({...exit,minClearance}),[axial]);
+    assert.deepEqual(received.issues,[]);
+    assert.deepEqual(received.samples[0].last,exit.last);
+  }
   const ribs={...spec,to:0,type:'radial-ribs',centers:[[0,0]],minRibsPerCenter:1};
   const ribResult={sampleCount:1,firstFailure:null,last:{ok:true,centerCounts:[1]}};
   assert.equal((await checkAssembly(response(ribResult),[ribs])).issues.length,0);
   assert.match((await checkAssembly(response({...ribResult,last:{ok:true,centerCounts:[NaN]}}),[ribs])).issues[0],/缺少/);
-  const radialOnly={...ribs,part:'ribs',angleTolerance:5};
-  delete radialOnly.objects;
-  assert.deepEqual(assemblySpecs({assemblyRelations:[radialOnly]}).issues,[]);
-  assert.match(assemblySpecs({assemblyRelations:[{...radialOnly,objects:[]}]}).issues[0],/装配关系声明无效/);
-  const advancing={ok:true,overlap:0,remaining:0,clearance:null,movedSideways:0,exited:true};
   for(const [rule,invalid] of [
     [spec,{...contact,worstGap:1}],
     [spec,{...contact,last:{ok:true,gap:-1,projectedContact:true}}],
+    [spec,{...contact,last:{...last,projectedContact:false}}],
     [axial,{...exit,minClearance:-1}],
+    [axial,{...exit,minClearance:NaN}],
     [axial,{...exit,last:{...exit.last,remaining:1}}],
-    [axial,{...exit,last:{...exit.last,overlap:-2}}],
-    [axial,{...exit,last:{...exit.last,overlap:-2,exited:true}}],
+    [axial,{...exit,last:{...exit.last,overlap:NaN}}],
+    [axial,{...exit,last:{...exit.last,movedSideways:-1}}],
     [axial,{...exit,last:{...exit.last,exited:false}}],
-    [axial,{...exit,last:{...exit.last,overlap:.01,clearance:.05}}],
-    [axial,{...exit,last:{...advancing,overlap:1,clearance:.1}}],
-    [axial,{...exit,last:{...advancing,overlap:.5,remaining:1,clearance:.1,exited:false}}],
-    [axial,{...exit,last:{...advancing,issue:'终态并未退出'}}],
-    [axial,{...exit,last:{...advancing,overlap:-1}}],
-    [axial,{...exit,firstFailure:{...advancing,ok:false,overlap:1,clearance:.1,progress:.5,issue:'失败'}}],
-    [axial,{...exit,firstFailure:{...advancing,ok:false,progress:.5}}],
-    [axial,{...exit,firstFailure:{...advancing,ok:true,progress:.5,issue:'失败'}}],
+    [axial,{...exit,last:{...exit.last,exited:'true'}}],
+    [axial,{...exit,firstFailure:{ok:false,progress:.5}}],
+    [axial,{...exit,firstFailure:{ok:true,progress:.5,issue:'失败'}}],
     [ribs,{...ribResult,last:{ok:true,centerCounts:[0]}}],
     [ribs,{...ribResult,last:{ok:true,centerCounts:Array(1)}}],
-    [ribs,{...ribResult,last:{ok:false,centerCounts:[1],code:'ribCount',issue:'不足'}}],
-    [ribs,{...ribResult,firstFailure:{ok:false,progress:0,centerCounts:[1],code:'ribCount',issue:'不足'}}]
+    [ribs,{...ribResult,last:{ok:false,centerCounts:[0],code:'ribCount',issue:'不足'}}]
   ]){
     assert.match((await checkAssembly(response(invalid),[rule])).issues[0],/缺少/,JSON.stringify(invalid));
   }
-  const measuredExit=await checkAssembly(response(exit),[axial]);
-  assert.equal(measuredExit.samples[0].last.exited,true);
   const signedExit=await checkAssembly(response({...exit,last:{...exit.last,exited:true}}),[axial]);
-  assert.equal(signedExit.samples[0].last.exited,true);
+  assert.deepEqual(signedExit.samples[0].last,{...exit.last,exited:true});
+  const axialFailure={...exit,firstFailure:{ok:false,progress:.5,issue:'尚未退出指定端便发生横移'}};
+  assert.match((await checkAssembly(response(axialFailure),[axial])).issues[0],/尚未退出指定端便发生横移/);
   const historicalEnd=.1+(.3-.1)*100/100;
   const roundingContact={...contact,last:{...last,progress:historicalEnd},worstProgress:historicalEnd};
   assert.equal((await checkAssembly(response(roundingContact),[{...spec,from:.1,to:.3}])).issues.length,0);
@@ -228,6 +223,14 @@ test('装配与驱动验收要求规定样本数和完整的有限度量',async 
     assert.equal(result.status,'failed');
     assert.match(result.issues[0],/端点坐标与距离不一致|缺少有效的双端世界坐标/);
   }
+  const actualOutsideTolerance={...correct,distance:.01,joint:[.0100005,0,0]};
+  const outside=await checkDrive(response({sampleCount:101,worst:actualOutsideTolerance}),[drive]);
+  assert.equal(outside.status,'failed');
+  assert.match(outside.issues[0],/端脱节，距离 0\.0100005/);
+  const reportedOutside=await checkDrive(response({sampleCount:101,
+    worst:{...actualOutsideTolerance,distance:.0100005,joint:[.01,0,0]}}),[drive]);
+  assert.equal(reportedOutside.status,'failed');
+  assert.match(reportedOutside.issues[0],/端脱节，距离 0\.0100005/);
   assert.equal((await checkDrive(response({sampleCount:1,worst:{...worst,progress:.5}}),[
     {...drive,from:.5,to:.5}
   ])).status,'passed');
@@ -240,6 +243,13 @@ test('装配与驱动验收要求规定样本数和完整的有限度量',async 
   }
   for(const progress of [.31,.3+1e-6])
     assert.equal((await checkDrive(response({sampleCount:101,worst:{...worst,progress}}),[interval])).status,'failed');
+});
+
+test('径向肋声明按部件登记，不接受 objects',()=>{
+  const radial={id:'ribs',type:'radial-ribs',mode:'whole',from:0,to:0,
+    part:'ribs',centers:[[0,0]],minRibsPerCenter:1,angleTolerance:5};
+  assert.deepEqual(assemblySpecs({assemblyRelations:[radial]}).issues,[]);
+  assert.match(assemblySpecs({assemblyRelations:[{...radial,objects:[]}]}).issues[0],/装配关系声明无效/);
 });
 
 test('滑块在工作进度 0.5 丢失部件归属时，普通诊断警告、最终验收失败',()=>{

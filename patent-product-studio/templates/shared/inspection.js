@@ -17,7 +17,8 @@ window.studioAxes = function (camera) {
 };
 
 const isDrawableMat = mat => Boolean(mat && mat.visible !== false && mat.colorWrite !== false &&
-  (!mat.transparent || mat.opacity > 0));
+  (!mat.transparent || mat.opacity > 0) &&
+  !(Number.isFinite(mat.alphaTest) && mat.alphaTest > 0 && mat.opacity < mat.alphaTest));
 const isDrawableObject = object => object.isMesh || object.isLine || object.isPoints || object.isSprite;
 const validRange = (start, count) => Number.isInteger(start) && start >= 0 &&
   (count === Infinity || Number.isInteger(count) && count >= 0);
@@ -136,7 +137,7 @@ window.studioPartFilter = function (root) {
     apply() {
       if (!isolate.size && !hide.size) return;
       visit(root, null, false, (object, part, hidden) => {
-        if ((hidden || (isolate.size && !isolate.has(part))) && isDrawable(object)) {
+        if (object.visible && isDrawableObject(object) && (hidden || (isolate.size && !isolate.has(part)))) {
           overridden.set(object, object.visible);
           object.visible = false;
         }
