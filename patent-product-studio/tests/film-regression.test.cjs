@@ -328,7 +328,7 @@ async function starterInVm() {
   const context=vm.createContext({
     document:{getElementById:id=>elements[id]??null,createElement:element,body:element(),
       querySelectorAll:()=>Object.values(modes),querySelector:()=>element()},
-    location:new URL('file:///starter/index.html'),URL,URLSearchParams,console,devicePixelRatio:1,
+    location:new URL('https://example.invalid/starter/index.html'),URL,URLSearchParams,console,devicePixelRatio:1,
     matchMedia:()=>({matches:false}),addEventListener(){},
     StudioStage:{install:()=>({update(){}})},
     ResizeObserver:class {observe(){}},
@@ -640,19 +640,20 @@ async function filmLayout(page,time) {
     }
     const {naturalWidth,naturalHeight}=image, img=bounds(image);
     const scale=Math.min(img.width/naturalWidth,img.height/naturalHeight);
-    const footTop=bounds(foot).top;
+    const footRect=bounds(foot), viewportRect=bounds(viewport);
     const visible=[...text.children].filter(child=>getComputedStyle(child).display!=='none');
     const lastBottom=bounds(visible.at(-1)).bottom;
     const sceneNodes=[...viewport.querySelectorAll('#scene,#annotations,#studioPins,#filmSceneFade')];
     return {
-      viewport:bounds(viewport),text:bounds(text),plate:bounds(plate),caption:bounds(caption),img,footTop,
+      viewport:viewportRect,text:bounds(text),plate:bounds(plate),caption:bounds(caption),img,
+      footTop:footRect.top,footHeight:footRect.height,footInset:viewportRect.bottom-footRect.bottom,
       sceneNodes:sceneNodes.map(el=>({id:el.id,position:getComputedStyle(el).position,...bounds(el)})),
-      lastBottom,gap:footTop-lastBottom,kickerTop:bounds(kicker).top,kicker:kicker.textContent,
+      lastBottom,gap:footRect.top-lastBottom,kickerTop:bounds(kicker).top,kicker:kicker.textContent,
       source:source.textContent,sourceLines:lineCount(source),footLines:lineCount(foot.firstElementChild),
       hidden:plate.hidden,display:getComputedStyle(plate).display,opacity:Number(plate.style.opacity),
       captionLines:lineCount(caption),captionText:caption.textContent,
-      captionFits:caption.scrollHeight<=caption.clientHeight+1 && caption.scrollWidth<=caption.clientWidth+1,
-      textFits:text.scrollHeight<=text.clientHeight+1 && text.scrollWidth<=text.clientWidth+1,
+      captionFits:caption.scrollHeight<=caption.clientHeight && caption.scrollWidth<=caption.clientWidth,
+      textSize:{scrollHeight:text.scrollHeight,clientHeight:text.clientHeight,scrollWidth:text.scrollWidth,clientWidth:text.clientWidth},
       objectFit:getComputedStyle(image).objectFit,naturalWidth,naturalHeight,
       imgRenderHeight:naturalHeight*scale,imgRenderWidth:naturalWidth*scale
     };
@@ -665,7 +666,10 @@ function assertFilmLayout(frame,{width,height,plate,minimum=0}) {
   assert.equal(frame.viewport.width,width);
   assert.equal(frame.viewport.height,height);
   assert.ok(frame.gap>=12,`film footer gap: ${frame.gap}px at ${width}×${height}`);
-  assert.ok(frame.textFits,`film text is clipped at ${width}×${height}: ${JSON.stringify(frame)}`);
+  const {scrollHeight,clientHeight,scrollWidth,clientWidth}=frame.textSize;
+  assert.ok(scrollHeight<=clientHeight && scrollWidth<=clientWidth && frame.lastBottom<=frame.text.bottom,
+    `film text is clipped at ${width}×${height}: ${JSON.stringify(frame)}`);
+  assert.ok(Math.abs(frame.footInset-height*.043)<.1,`film footer inset: ${frame.footInset}px`);
   assert.ok(Math.abs(frame.text.left-width*.06)<.1);
   assert.ok(Math.abs(frame.text.width-width*.32)<.1);
   const starter=frame.sceneNodes.some(node=>node.id==='filmSceneFade');
@@ -702,14 +706,26 @@ test('影片文案与专利附图在三种画幅和双行页脚下完整显示',
     const errors=[];
     page.on('pageerror',error=>errors.push(error.message));
     const shapes={horizontal:[720,360],vertical:[360,720],square:[500,500]};
+    const longProduct='工业用带定位套筒的可拆卸双侧机械铰链组件'.repeat(6);
     for(const [shape,[width,height]] of Object.entries(shapes)){
-      await writeTestPlate(page,path.join(starter.directory,shape+'.png'),width,height);
+      const filename=shape+'.png', plate=path.join(starter.directory,filename);
+      await writeTestPlate(page,plate,width,height);
+      await fs.copyFile(plate,path.join(aero,filename));
     }
+    await fs.appendFile(path.join(aero,'studies.js'),`
+      {
+        const query=new URLSearchParams(location.search);
+        if(query.has('longFoot')) {
+          document.querySelector('.filmfoot span').textContent=${JSON.stringify(longProduct)};
+          for(const study of window.pressStudies.slice(0,2)) {
+            study.figure={...study.figure,src:query.get('plate')+'.png'};
+          }
+        }
+      }
+    `);
     await fs.appendFile(starter.product,`
       const query=new URLSearchParams(location.search);
-      if(query.has('longFoot')) {
-        PRODUCT.title='工业用带定位套筒的可拆卸双侧机械铰链组件'.repeat(4);
-      }
+      if(query.has('longFoot')) PRODUCT.title=${JSON.stringify(longProduct)};
       PRODUCT.sources.push({id:'drawing',label:'铰链装配图与试验过程说明',url:'figures/report.pdf'});
       Object.assign(PRODUCT.facts[0],{
         text:'先稳定固定页与活动页，再从轴套的端部抽出销轴。依次观察原本交错的轴套和销轴之间的配合，并确认两侧叶片分离前的位置。',
@@ -721,7 +737,26 @@ test('影片文案与专利附图在三种画幅和双行页脚下完整显示',
         src:query.get('plate')+'.png',
         caption:'图1和图2对照。上方观察销轴的退出方向，下方观察中间轴套和两侧轴套的相对位置。'
       };
-      PRODUCT.chapters[2].text='把销轴沿共同轴线装回，检查固定页和活动页的轴套是否对齐，再转动活动页观察两侧配合。'.repeat(6);
+      const originalRef=PRODUCT.facts[0].refs[0];
+      PRODUCT.facts.push({
+        id:'fact.reassembly',revision:1,status:'教学示意',
+        text:'把销轴沿共同轴线装回，检查固定页和活动页的轴套是否对齐，再转动活动页观察两侧配合。'.repeat(6),
+        refs:[originalRef],
+        limit:'只演示轴线对齐、销轴贯穿和活动页转动，装配力和工差应以产品工艺资料为准。'
+      });
+      const reassembly=PRODUCT.chapters[2];
+      delete reassembly.editorial;
+      delete reassembly.text;
+      reassembly.fact='fact.reassembly';
+
+      if(query.has('extraRefs')) {
+        for(const [i,number] of ['US20180371823A1','EP3894625B1','CN113833310A'].entries()) {
+          const id='extra-drawing-'+i;
+          PRODUCT.sources.push({id,label:number,url:'https://example.invalid/patents/'+number});
+          PRODUCT.facts[0].refs.push({id,kind:'附图',where:'图4至图7及说明书第48至56段',
+            view:'固定轴套、活动轴套和销轴贯穿剖视'});
+        }
+      }
     `);
     const starterUrl=pathToFileURL(starter.entry).href, aeroUrl=pathToFileURL(path.join(aero,'index.html')).href;
     const open=async url=>{
@@ -731,59 +766,104 @@ test('影片文案与专利附图在三种画幅和双行页脚下完整显示',
     };
     const diagnostics=[];
     function record(sample,size,frame) {
-      const round=value=>Number(value.toFixed(1));
-      diagnostics.push({sample,size,plateBottom:round(frame.plate.bottom),footTop:round(frame.footTop),
-        gap:round(frame.gap),imgRenderHeight:round(frame.imgRenderHeight)});
+      const round=value=>Number.isFinite(value)?Number(value.toFixed(2)):null;
+      diagnostics.push({sample,size,plateBottom:frame.hidden?null:round(frame.plate.bottom),
+        lastBottom:round(frame.lastBottom),footTop:round(frame.footTop),gap:round(frame.gap),
+        footInset:round(frame.footInset),footHeight:round(frame.footHeight),footLines:frame.footLines,
+        sourceLines:frame.sourceLines,imgRenderWidth:round(frame.imgRenderWidth),imgRenderHeight:round(frame.imgRenderHeight),
+        ...frame.textSize});
     }
+    t.after(()=>t.diagnostic(JSON.stringify(diagnostics)));
+
+    function assertTwoLineFooter(frame,singleFoot) {
+      assert.equal(singleFoot.footLines,1);
+      assert.equal(frame.footLines,2,JSON.stringify(frame));
+      assert.ok(frame.footHeight>singleFoot.footHeight+10);
+      assert.ok(frame.footTop<singleFoot.footTop-10);
+    }
+
+    function assertStarterPlate(frame,dimensions,options) {
+      assertFilmLayout(frame,{...options,plate:true});
+      assert.deepEqual([frame.naturalWidth,frame.naturalHeight],dimensions);
+      assert.ok(frame.sourceLines>=3 && frame.source.includes('US123456789B2'));
+      assert.ok(frame.captionLines>=2 && frame.captionText.endsWith('相对位置。'));
+      assert.equal(frame.opacity,1);
+    }
+
+    async function assertStarterTimeline(options,steady,doubleFoot) {
+      const initial=await filmLayout(page,0);
+      assertFilmLayout(initial,{...options,plate:false});
+      assert.ok(Math.abs(initial.kickerTop-options.height*.23)<1);
+      const fade=await filmLayout(page,3.2);
+      assertFilmLayout(fade,{...options,plate:true});
+      assert.ok(fade.opacity>0 && fade.opacity<1);
+      const transition=await filmLayout(page,3.5);
+      assertFilmLayout(transition,{...options,plate:true});
+      assert.match(transition.kicker,/切开轴套观察销轴/);
+      assert.doesNotMatch(steady.kicker,/切开轴套观察销轴/);
+      for(const time of doubleFoot?[6,7.5]:[6]){
+        const hidden=await filmLayout(page,time);
+        if(doubleFoot)record('starter long text '+time+'s',options.width+'×'+options.height,hidden);
+        assertFilmLayout(hidden,{...options,plate:false});
+        assert.ok(hidden.sourceLines>=3 && hidden.source.includes('US123456789B2'));
+        if(options.height===540)assert.ok(hidden.kickerTop<initial.kickerTop-12,
+          'long chapter should use the flexible leading space');
+      }
+      assert.deepEqual(await filmLayout(page,3.2),fade);
+    }
+
     for(const [width,height,minimum] of [[1600,900,225],[1280,720,170],[960,540,100]]){
       await page.setViewportSize({width,height});
-      const size=width+'×'+height;
-      for(const [shape,[naturalWidth,naturalHeight]] of Object.entries(shapes)){
+      const size=width+'×'+height, options={width,height,minimum};
+      const singleStarter={};
+      for(const [shape,dimensions] of Object.entries(shapes)){
         await open(starterUrl+'?film=1&plate='+shape);
         const steady=await filmLayout(page,4.5);
-        assertFilmLayout(steady,{width,height,plate:true,minimum});
-        assert.deepEqual([steady.naturalWidth,steady.naturalHeight],[naturalWidth,naturalHeight]);
-        assert.ok(steady.sourceLines>=3 && steady.source.includes('US123456789B2'));
-        assert.ok(steady.captionLines>=2 && steady.captionText.endsWith('相对位置。'));
-        assert.equal(steady.opacity,1);
-        record('starter '+shape,size,steady);
-        if(shape==='horizontal'){
-          const initial=await filmLayout(page,0);
-          assertFilmLayout(initial,{width,height,plate:false});
-          assert.ok(Math.abs(initial.kickerTop-height*.23)<1);
-          const fade=await filmLayout(page,3.2);
-          assertFilmLayout(fade,{width,height,plate:true,minimum});
-          assert.ok(fade.opacity>0 && fade.opacity<1);
-          const transition=await filmLayout(page,3.5);
-          assertFilmLayout(transition,{width,height,plate:true,minimum});
-          assert.match(transition.kicker,/切开轴套观察销轴/);
-          assert.doesNotMatch(steady.kicker,/切开轴套观察销轴/);
-          const hidden=await filmLayout(page,6);
-          assertFilmLayout(hidden,{width,height,plate:false});
-          if(height===540)assert.ok(hidden.kickerTop<initial.kickerTop-12,'long chapter should use the flexible leading space');
-          assert.deepEqual(await filmLayout(page,3.2),fade);
-        }
+        singleStarter[shape]=steady;
+        record('starter single '+shape,size,steady);
+        assertStarterPlate(steady,dimensions,options);
+        if(shape==='horizontal')await assertStarterTimeline(options,steady,false);
       }
 
       await open(aeroUrl+'?film=1');
+      let singleAero;
       for(const time of [16,21,32]){
         const frame=await filmLayout(page,time);
         const hasPlate=time!==32;
         // The wide AeroPress drawing can fill the left column before reaching the target height.
         const columnHeight=hasPlate?(width*.32-2)*frame.naturalHeight/frame.naturalWidth:0;
-        assertFilmLayout(frame,{width,height,plate:hasPlate,minimum:Math.min(minimum,columnHeight*.95)});
-        if(time!==32)record('aeropress '+time+'s',size,frame);
+        assertFilmLayout(frame,{...options,plate:hasPlate,minimum:Math.min(minimum,columnHeight*.95)});
+        if(hasPlate)record('aeropress original '+time+'s',size,frame);
+        if(time===21)singleAero=frame;
+      }
+
+      for(const [shape,dimensions] of Object.entries(shapes)){
+        await open(starterUrl+'?film=1&plate='+shape+'&longFoot=1');
+        const steady=await filmLayout(page,4.5);
+        record('starter double '+shape,size,steady);
+        assertStarterPlate(steady,dimensions,options);
+        assertTwoLineFooter(steady,singleStarter[shape]);
+        if(shape==='horizontal')await assertStarterTimeline(options,steady,true);
+
+        await open(aeroUrl+'?film=1&plate='+shape+'&longFoot=1');
+        const aeroFrame=await filmLayout(page,21);
+        record('aeropress double '+shape,size,aeroFrame);
+        assertFilmLayout(aeroFrame,{...options,plate:true});
+        assert.deepEqual([aeroFrame.naturalWidth,aeroFrame.naturalHeight],dimensions);
+        assertTwoLineFooter(aeroFrame,singleAero);
+
+        if(height===540 && shape==='vertical'){
+          await open(starterUrl+'?film=1&plate=vertical&longFoot=1&extraRefs=1');
+          const extra=await filmLayout(page,4.5);
+          record('starter double vertical +3 refs',size,extra);
+          assertStarterPlate(extra,dimensions,options);
+          assertTwoLineFooter(extra,singleStarter[shape]);
+          assert.ok(extra.imgRenderWidth>72 && extra.imgRenderHeight>144);
+          assert.ok(extra.sourceLines>=steady.sourceLines+3);
+          for(const number of ['US20180371823A1','EP3894625B1','CN113833310A'])assert.ok(extra.source.includes(number));
+        }
       }
     }
-
-    await open(starterUrl+'?film=1&plate=horizontal&longFoot=1');
-    const longFoot=await filmLayout(page,4.5);
-    assertFilmLayout(longFoot,{width:960,height:540,plate:true,minimum:100});
-    assert.equal(longFoot.footLines,2);
-    const ordinaryFoot=diagnostics.find(row=>row.size==='960×540'&&row.sample==='starter horizontal');
-    assert.ok(longFoot.footTop<ordinaryFoot.footTop-10);
-    record('starter two-line footer','960×540',longFoot);
-    t.diagnostic(JSON.stringify(diagnostics));
 
     for (const url of [starterUrl+'?film=1&plate=horizontal',aeroUrl+'?film=1']){
       await open(url);
