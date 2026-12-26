@@ -59,4 +59,4 @@ python3 scripts/new_project.py demo --example compare
 - 单品最终验收拦截缺少部件归属的标注。历史包普通诊断保留读取能力，并提示未绑定的标注。
 - 工作态支持端面接触、径向刮板、轴向退出和标注偏移检查。最终放行要求原图对照和结构化视觉复核。
 
-历史归档 ZIP · [v1.7.0](downloads/patent-product-studio-v1.7.0.zip) · [v1.6.8](downloads/patent-product-studio-v1.6.8.zip) · [v1.6.7](downloads/patent-product-studio-v1.6.7.zip) · [v1.5.0](downloads/patent-product-studio-v1.5.0.zip)
+历史归档 ZIP · [v1.7.1](downloads/patent-product-studio-v1.7.1.zip) · [v1.7.0](downloads/patent-product-studio-v1.7.0.zip) · [v1.6.8](downloads/patent-product-studio-v1.6.8.zip) · [v1.6.7](downloads/patent-product-studio-v1.6.7.zip) · [v1.5.0](downloads/patent-product-studio-v1.5.0.zip)
