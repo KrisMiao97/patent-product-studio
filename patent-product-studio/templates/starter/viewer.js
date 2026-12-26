@@ -472,8 +472,12 @@
     sync();draw();if(playing)raf=requestAnimationFrame(tick);
   }
   document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>changeMode(b.dataset.mode));
-  $('play').onclick=()=>{invalidateRender();studyUI?.release();if(playing){stop();return;}if(progress>=1&&mode!=='whole')progress=0;playing=true;last=performance.now();sync();raf=requestAnimationFrame(tick);};
-  $('slider').oninput=()=>{beginInteraction();progress=saved[mode]=Number($('slider').value)/100;sync();draw();};
+  $('play').onclick=()=>{invalidateRender();studyUI?.release();if(playing){stop();return;}if(progress>=1&&mode!=='whole'){progress=saved[mode]=0;draw();}playing=true;last=performance.now();sync();raf=requestAnimationFrame(tick);};
+  $('slider').oninput=e=>{
+    progress=saved[mode]=clamp(Number(e.currentTarget.value)/100);
+    beginInteraction();
+    draw();
+  };
   function magnify(factor){invalidateRender();studyUI?.release();zoom=clamp(zoom*factor,.5,4.8);draw();}
   function reset(){invalidateRender();studyUI?.release();target.fromArray(P.camera.target);yaw=P.camera.yaw;pitch=P.camera.pitch;zoom=1;draw();}
   $('plus').onclick=()=>magnify(1.17);$('minus').onclick=()=>magnify(1/1.17);$('reset').onclick=reset;

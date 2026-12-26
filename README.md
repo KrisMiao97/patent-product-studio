@@ -2,7 +2,7 @@
 
 给出产品型号和能核查的公开资料，例如产品说明书、专利公报或附图。专利产品三维图解把相关部件做成可离线打开的交互网页，你可以转动视角、拆开部件，或在两种工况间切换，观察它们怎样配合。
 
-[打开水壶互动图解](https://krismiao97.github.io/patent-review-kit/studio-kettle.html) · [在本地运行翻盖示例](#安装与运行) · 当前仓库源码 · **v1.7.0**
+[打开水壶互动图解](https://krismiao97.github.io/patent-review-kit/studio-kettle.html) · [在本地运行翻盖示例](#安装与运行) · 当前仓库源码 · **v1.7.1**
 
 ## 取出水壶滤件时，壶嘴里的框架会一起出来吗？
 
@@ -28,6 +28,11 @@ python3 scripts/new_project.py demo --example compare
 如需单独导出视频，请查看[建模与导出](patent-product-studio/references/production.md)。归档包内含离线网页运行资源与可重生成示例，视频可用脚本另行生成。渲染库采用随附的 [Three.js MIT 许可](patent-product-studio/templates/shared/lib/LICENSE.txt)。爱乐压示例引用公开公报中的附图，见[原文和型号依据](patent-product-studio/references/evidence.md)。
 
 ## 本版更新
+
+### v1.7.1
+
+- 修复通用单品模板拖动进度条时弹回旧进度的问题。播放结束后点“重新播放”再立即暂停，进度读数和模型姿态都回到起点。
+- 短片左侧文案和专利附图随画幅调整。出处较长或画幅偏矮时，附图随可用空间缩放，并为页脚留出位置。
 
 ### v1.7.0
 

@@ -287,11 +287,528 @@ test('观察点只按连续段分组，索引与旧平铺逻辑一致',async ()=
   assert.equal(legacy.children[1].attributes['aria-label'],'选择观察问题');
 });
 
+// Read the hinge's actual world transforms after the viewer applies a pose.
+function hingePose(model) {
+  const pin=model.getObjectByName('pin-head');
+  const moving=model.children.find(group=>group.children[0]?.userData.part==='moving').children[0];
+  const matrix=moving.matrixWorld.elements;
+  return [pin.matrixWorld.elements[13],matrix[12],Math.atan2(matrix[8],matrix[0])];
+}
+
+function assertHingePose(pose,mode,progress) {
+  const explosion=mode==='explode'?progress:0;
+  const expected=[26.4+55*Math.min(1,explosion/.72),14*Math.max(0,(explosion-.72)/.28),
+    mode==='work'?-Math.PI*.62*progress:0];
+  assert.equal(pose.length,expected.length);
+  for (const [index,value] of expected.entries()) {
+    assert.ok(Math.abs(pose[index]-value)<1e-8,
+      `${mode} ${progress}: transform ${index} was ${pose[index]}, expected ${value}`);
+  }
+}
+
+async function starterInVm() {
+  function element() {
+    return {
+      children:[],attributes:{},style:{},dataset:{},classList:{add(){},toggle(){}},
+      clientWidth:640,clientHeight:480,offsetWidth:40,offsetHeight:15,hidden:false,
+      setAttribute(name,value){this.attributes[name]=value;},
+      get lastChild(){return this.children.at(-1);},
+      append(...nodes){this.children.push(...nodes);},
+      replaceChildren(...nodes){this.children=nodes;},
+      querySelectorAll(selector){return selector==='button.part'?this.children:[];},
+      after(){}
+    };
+  }
+  const html=await readDocument('templates/starter/index.html');
+  const elements=Object.fromEntries([...html.matchAll(/ id="([^"]+)"/g)].map(([,id])=>[id,element()]));
+  elements.slider.parentElement=element();
+  const modes=Object.fromEntries(['whole','explode','work'].map(mode=>[mode,{...element(),dataset:{mode}}]));
+  const frames=new Map();
+  let now=0, frameId=0;
+  const context=vm.createContext({
+    document:{getElementById:id=>elements[id]??null,createElement:element,body:element(),
+      querySelectorAll:()=>Object.values(modes),querySelector:()=>element()},
+    location:new URL('file:///starter/index.html'),URL,URLSearchParams,console,devicePixelRatio:1,
+    matchMedia:()=>({matches:false}),addEventListener(){},
+    StudioStage:{install:()=>({update(){}})},
+    ResizeObserver:class {observe(){}},
+    performance:{now:()=>now},
+    requestAnimationFrame:callback=>{frames.set(++frameId,callback);return frameId;},
+    cancelAnimationFrame:id=>frames.delete(id)
+  });
+  context.window=context;
+  const run=async file=>vm.runInContext(await readDocument('templates/'+file),context,{filename:file});
+  await run('shared/lib/three.min.js');
+  let drawnPose;
+  context.THREE.WebGLRenderer=class {
+    domElement=element();
+    setPixelRatio(){}
+    setClearColor(){}
+    setSize(width,height){this.width=width;this.height=height;}
+    getSize(size){return size.set(this.width??0,this.height??0);}
+    render(){drawnPose=hingePose(context.testHinge);}
+  };
+  for (const file of ['shared/parts-lib.js','shared/pins.js','shared/inspection.js',
+    'starter/product.js','shared/evidence.js','shared/study.js']) await run(file);
+  const build=context.PRODUCT.build;
+  context.PRODUCT.build=function(T){
+    const model=build.call(this,T);
+    context.testHinge=model.root;
+    return model;
+  };
+  await run('starter/viewer.js');
+  assert.ok(context.productStudio,context.productStudioError);
+  return {elements,modes,frames,
+    advance(ms){
+      now+=ms;
+      const callbacks=[...frames.values()];
+      frames.clear();
+      for (const callback of callbacks) callback(now);
+    },
+    slide(value){
+      elements.slider.value=String(value);
+      elements.slider.oninput({currentTarget:elements.slider});
+    },
+    check(mode,progress,label='播放'){
+      assert.deepEqual({...context.productStudio.viewState()},{mode,progress});
+      assert.equal(Number(elements.slider.value),Math.round(progress*100));
+      assert.equal(elements.value.textContent,Math.round(progress*100)+'%');
+      assert.equal(elements.play.textContent,label);
+      assertHingePose(drawnPose,mode,progress);
+    }
+  };
+}
+
+test('单品拖动进度与模型同步，停止播放并保留各模式进度与观察卡',async ()=>{
+  const {elements,modes,frames,advance,slide,check}=await starterInVm();
+  modes.explode.onclick();
+  slide(23);
+  check('explode',.23);
+  slide(70);
+  check('explode',.70);
+  slide(82);
+  elements.play.onclick();
+  check('explode',.82,'暂停');
+  assert.equal(frames.size,1);
+  slide(1);
+  assert.equal(frames.size,0);
+  advance(100);
+  check('explode',.01);
+
+  const [,nav,card,revisit]=elements.study.children;
+  const [button]=nav.children;
+  button.onclick();
+  check('explode',.52);
+  assert.equal(button.attributes['aria-pressed'],'true');
+  assert.equal(revisit.hidden,true);
+  const content=card.children;
+  slide(63);
+  check('explode',.63);
+  assert.equal(button.attributes['aria-pressed'],'false');
+  assert.equal(card.children,content);
+  assert.ok(content.length>0);
+  assert.equal(revisit.hidden,false);
+  revisit.onclick();
+  check('explode',.52);
+  slide(63);
+  modes.work.onclick();
+  slide(35);
+  check('work',.35);
+  modes.explode.onclick();
+  check('explode',.63);
+  modes.work.onclick();
+  check('work',.35);
+});
+
+test('单品重播首帧前暂停会重绘起点并保存零进度',async ()=>{
+  const {elements,modes,frames,advance,check}=await starterInVm();
+  modes.work.onclick();
+  elements.play.onclick();
+  for (let i=0;i<61;i++) advance(100);
+  check('work',1,'重新播放');
+  assert.equal(frames.size,0);
+  elements.play.onclick();
+  assert.equal(frames.size,1);
+  elements.play.onclick();
+  assert.equal(frames.size,0);
+  check('work',0);
+  modes.explode.onclick();
+  modes.work.onclick();
+  check('work',0);
+});
+
 function newStarter(temp) {
   const directory=path.join(temp,'studio');
   execFileSync(python,[path.join(root,'scripts/new_project.py'),directory,'--keep-index'],{timeout:15000});
   return {directory,entry:path.join(directory,'index.html'),product:path.join(directory,'product.js')};
 }
+
+async function writeTestPlate(page,file,width,height) {
+  const png=await page.evaluate(([width,height])=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=width;
+    canvas.height=height;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='#fff';
+    ctx.fillRect(0,0,width,height);
+    ctx.strokeStyle='#343c31';
+    ctx.lineWidth=8;
+    ctx.strokeRect(16,16,width-32,height-32);
+    ctx.beginPath();
+    ctx.moveTo(16,16);
+    ctx.lineTo(width-16,height-16);
+    ctx.stroke();
+    return canvas.toDataURL('image/png').split(',')[1];
+  },[width,height]);
+  await fs.writeFile(file,Buffer.from(png,'base64'));
+}
+
+test('真实滑块拖动和按键保持进度，重播即时归零，过期附图帧不覆盖交互',async t=>{
+  if (process.env.STUDIO_SLOW_TESTS!=='1') return t.skip('需要 STUDIO_SLOW_TESTS=1 和真实浏览器');
+  const fixture=newStarter(await tempDirectory(t));
+  const {browser,detail}=await launchBrowser();
+  assert.ok(browser,detail);
+  try {
+    const page=await browser.newPage({offline:true,viewport:{width:1280,height:800}});
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    await writeTestPlate(page,path.join(fixture.directory,'slider-plate.png'),360,220);
+    await fs.appendFile(fixture.product,`
+      PRODUCT.chapters[1].figure={src:'slider-plate.png',caption:'用于验证附图解码的测试图'};
+      const stockBuild=PRODUCT.build;
+      PRODUCT.build=function(T){
+        const built=stockBuild.call(this,T);
+        window.readHingePose=()=> (${hingePose.toString()})(built.root);
+        return built;
+      };
+    `);
+    await page.addInitScript(()=>{
+      const requestFrame=window.requestAnimationFrame.bind(window);
+      // Keep the first playback tick pending while Playwright sends separate native clicks.
+      window.requestAnimationFrame=callback=>requestFrame(
+        window.deferPlaybackTick && callback.name==='tick' ? ()=>{} : callback);
+      document.addEventListener('input',event=>{
+        if(event.target.id==='slider') window.sliderInput={value:Number(event.target.value),trusted:event.isTrusted};
+      },true);
+    });
+    await page.goto(pathToFileURL(fixture.entry).href);
+    await page.waitForFunction(()=>window.productStudio?.viewState);
+
+    const slider=page.locator('#slider'), play=page.locator('#play');
+    const select=mode=>page.locator(`[data-mode="${mode}"]`).click();
+    async function check(mode,value,label=value===100?'重新播放':'播放') {
+      const samples=await page.evaluate(async()=>{
+        const read=()=>({state:window.productStudio.viewState(),slider:Number(document.querySelector('#slider').value),
+          readout:document.querySelector('#value').textContent,play:document.querySelector('#play').textContent,
+          pose:window.readHingePose()});
+        const samples=[read()];
+        const nextFrame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+        await nextFrame();
+        samples.push(read());
+        await nextFrame();
+        samples.push(read());
+        return samples;
+      });
+      for(const sample of samples){
+        assert.deepEqual(sample.state,{mode,progress:value/100});
+        assert.equal(sample.slider,value);
+        assert.equal(sample.readout,value+'%');
+        assert.equal(sample.play,label);
+        assertHingePose(sample.pose,mode,value/100);
+      }
+    }
+    async function key(name,mode,expected) {
+      await slider.focus();
+      await page.keyboard.press(name);
+      assert.deepEqual(await page.evaluate(()=>window.sliderInput),{value:expected,trusted:true});
+      await check(mode,expected);
+    }
+    async function drag(mode,target) {
+      const bounds=await slider.boundingBox();
+      const value=Number(await slider.inputValue());
+      const x=percent=>bounds.x+8+(bounds.width-16)*percent/100;
+      const y=bounds.y+bounds.height/2;
+      await page.mouse.move(x(value),y);
+      await page.mouse.down();
+      await page.mouse.move(x(target),y,{steps:6});
+      await page.mouse.up();
+      const input=await page.evaluate(()=>window.sliderInput);
+      assert.equal(input.trusted,true);
+      assert.ok(Math.abs(input.value-target)<=2,`pointer target ${target} reached ${input.value}`);
+      await check(mode,input.value);
+      return input.value;
+    }
+
+    await select('explode');
+    await check('explode',70);
+    await drag('explode',23);
+    const dragged=await drag('explode',70);
+    await key('ArrowRight','explode',dragged+1);
+    await key('End','explode',100);
+    await key('ArrowLeft','explode',99);
+    const beforePlayback=await drag('explode',82);
+    await page.evaluate(()=>{window.deferPlaybackTick=true;});
+    await play.click();
+    await check('explode',beforePlayback,'暂停');
+    await drag('explode',1);
+    await page.evaluate(()=>{window.deferPlaybackTick=false;});
+
+    const study=page.locator('.studyNav button'), card=page.locator('#study article'), revisit=page.locator('.studyReturn');
+    await study.click();
+    await check('explode',52);
+    assert.equal(await study.getAttribute('aria-pressed'),'true');
+    const cardText=await card.innerText();
+    assert.ok(cardText.includes('把销轴沿轴线抽出'));
+    assert.equal(await revisit.isVisible(),false);
+    const {yaw,pitch,zoom}=await page.evaluate(()=>window.productStudio.captureState());
+    await page.evaluate(()=>{
+      let release;
+      const hold=new Promise(resolve=>{release=resolve;});
+      window.releasePlate=release;
+      const decode=HTMLImageElement.prototype.decode;
+      HTMLImageElement.prototype.decode=function(){
+        HTMLImageElement.prototype.decode=decode;
+        window.plateDecoded=decode.call(this);
+        return Promise.all([window.plateDecoded,hold]).then(()=>{});
+      };
+      window.staleFilmFrame=window.productStudio.renderAt(3.2);
+    });
+    assert.ok(await page.evaluate(async()=>{
+      if(!window.plateDecoded)return false;
+      await window.plateDecoded;
+      return true;
+    }));
+    await key('ArrowRight','explode',53);
+    assert.equal(await page.evaluate(async()=>{
+      window.releasePlate();
+      return (await window.staleFilmFrame)===undefined;
+    }),true);
+    await check('explode',53);
+    assert.equal(await page.locator('#filmPlate').getAttribute('hidden'),'');
+    assert.equal(await study.getAttribute('aria-pressed'),'false');
+    assert.equal(await card.innerText(),cardText);
+    assert.equal(await revisit.isVisible(),true);
+    assert.deepEqual(await page.evaluate(()=>{
+      const {yaw,pitch,zoom}=window.productStudio.captureState();
+      return {yaw,pitch,zoom};
+    }),{yaw,pitch,zoom});
+
+    await select('work');
+    await check('work',0);
+    const work=await drag('work',40);
+    await key('ArrowLeft','work',work-1);
+    await page.evaluate(()=>{window.deferPlaybackTick=true;});
+    await play.click();
+    await check('work',work-1,'暂停');
+    await key('Home','work',0);
+    await key('ArrowRight','work',1);
+    await select('explode');
+    await check('explode',53);
+    await select('work');
+    await check('work',1);
+    await key('End','work',100);
+    await play.click();
+    await check('work',0,'暂停');
+    await play.click();
+    await check('work',0);
+    await page.evaluate(()=>{window.deferPlaybackTick=false;});
+    await select('explode');
+    await check('explode',53);
+    await select('work');
+    await check('work',0);
+    assert.deepEqual(errors,[]);
+  } finally {await browser.close();}
+});
+
+async function filmLayout(page,time) {
+  return page.evaluate(async time=>{
+    await window.productStudio.renderAt(time);
+    await document.fonts.ready;
+    const viewport=document.querySelector('.viewport'), text=document.querySelector('#filmtext');
+    const plate=document.querySelector('#filmPlate'), image=plate.querySelector('img');
+    const caption=plate.querySelector('figcaption'), foot=document.querySelector('.filmfoot');
+    const kicker=text.querySelector('#filmKicker'), source=text.querySelector('#filmSource');
+    if(image.hasAttribute('src')) await image.decode();
+    function bounds(el) {
+      const {top,right,bottom,left,height,width}=el.getBoundingClientRect();
+      return {top,right,bottom,left,height,width};
+    }
+    function lineCount(el) {
+      const range=document.createRange();
+      range.selectNodeContents(el);
+      return range.getClientRects().length;
+    }
+    const {naturalWidth,naturalHeight}=image, img=bounds(image);
+    const scale=Math.min(img.width/naturalWidth,img.height/naturalHeight);
+    const footTop=bounds(foot).top;
+    const visible=[...text.children].filter(child=>getComputedStyle(child).display!=='none');
+    const lastBottom=bounds(visible.at(-1)).bottom;
+    const sceneNodes=[...viewport.querySelectorAll('#scene,#annotations,#studioPins,#filmSceneFade')];
+    return {
+      viewport:bounds(viewport),text:bounds(text),plate:bounds(plate),caption:bounds(caption),img,footTop,
+      sceneNodes:sceneNodes.map(el=>({id:el.id,position:getComputedStyle(el).position,...bounds(el)})),
+      lastBottom,gap:footTop-lastBottom,kickerTop:bounds(kicker).top,kicker:kicker.textContent,
+      source:source.textContent,sourceLines:lineCount(source),footLines:lineCount(foot.firstElementChild),
+      hidden:plate.hidden,display:getComputedStyle(plate).display,opacity:Number(plate.style.opacity),
+      captionLines:lineCount(caption),captionText:caption.textContent,
+      captionFits:caption.scrollHeight<=caption.clientHeight+1 && caption.scrollWidth<=caption.clientWidth+1,
+      textFits:text.scrollHeight<=text.clientHeight+1 && text.scrollWidth<=text.clientWidth+1,
+      objectFit:getComputedStyle(image).objectFit,naturalWidth,naturalHeight,
+      imgRenderHeight:naturalHeight*scale,imgRenderWidth:naturalWidth*scale
+    };
+  },time);
+}
+
+function assertFilmLayout(frame,{width,height,plate,minimum=0}) {
+  const within=(inner,outer)=>inner.top>=outer.top && inner.bottom<=outer.bottom &&
+    inner.left>=outer.left && inner.right<=outer.right;
+  assert.equal(frame.viewport.width,width);
+  assert.equal(frame.viewport.height,height);
+  assert.ok(frame.gap>=12,`film footer gap: ${frame.gap}px at ${width}×${height}`);
+  assert.ok(frame.textFits,`film text is clipped at ${width}×${height}: ${JSON.stringify(frame)}`);
+  assert.ok(Math.abs(frame.text.left-width*.06)<.1);
+  assert.ok(Math.abs(frame.text.width-width*.32)<.1);
+  const starter=frame.sceneNodes.some(node=>node.id==='filmSceneFade');
+  for(const node of frame.sceneNodes){
+    assert.equal(node.position,'absolute',node.id);
+    assert.ok(Math.abs(node.left-width*(starter ? .39 : .34))<.1,node.id);
+    assert.ok(Math.abs(node.right-width*(node.id==='filmSceneFade'?1:.99))<.1,node.id);
+  }
+  assert.equal(frame.hidden,!plate);
+  if(!plate){
+    assert.equal(frame.display,'none');
+    assert.equal(frame.plate.height,0);
+    return;
+  }
+  assert.equal(frame.display,'flex');
+  assert.equal(frame.lastBottom,frame.plate.bottom);
+  assert.ok(within(frame.plate,frame.viewport) && within(frame.plate,frame.text));
+  assert.ok(within(frame.caption,frame.plate) && within(frame.img,frame.plate));
+  assert.ok(frame.img.bottom<=frame.caption.top && frame.captionFits && frame.captionLines>=1);
+  assert.equal(frame.objectFit,'contain');
+  assert.ok(frame.imgRenderHeight>=minimum && frame.imgRenderWidth>=72,
+    `contained image: ${frame.imgRenderWidth}×${frame.imgRenderHeight}px at ${width}×${height}`);
+}
+
+test('影片文案与专利附图在三种画幅和双行页脚下完整显示',async t=>{
+  if (process.env.STUDIO_SLOW_TESTS!=='1') return t.skip('需要 STUDIO_SLOW_TESTS=1 和真实浏览器');
+  const temp=await tempDirectory(t), starter=newStarter(temp);
+  const aero=path.join(temp,'aeropress');
+  execFileSync(python,[path.join(root,'scripts/new_project.py'),aero,'--example','aeropress','--keep-index'],{timeout:15000});
+  const {browser,detail}=await launchBrowser();
+  assert.ok(browser,detail);
+  try {
+    const page=await browser.newPage({offline:true});
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    const shapes={horizontal:[720,360],vertical:[360,720],square:[500,500]};
+    for(const [shape,[width,height]] of Object.entries(shapes)){
+      await writeTestPlate(page,path.join(starter.directory,shape+'.png'),width,height);
+    }
+    await fs.appendFile(starter.product,`
+      const query=new URLSearchParams(location.search);
+      if(query.has('longFoot')) {
+        PRODUCT.title='工业用带定位套筒的可拆卸双侧机械铰链组件'.repeat(4);
+      }
+      PRODUCT.sources.push({id:'drawing',label:'铰链装配图与试验过程说明',url:'figures/report.pdf'});
+      Object.assign(PRODUCT.facts[0],{
+        text:'先稳定固定页与活动页，再从轴套的端部抽出销轴。依次观察原本交错的轴套和销轴之间的配合，并确认两侧叶片分离前的位置。',
+        limit:'这里只演示销轴沿共同轴线退出的装配关系，分解间距为便于观察而放大。',
+        refs:[{id:'drawing',kind:'附图',where:'US123456789B2/ABCD0123456789'.repeat(3),view:'图1及图2的端面与纵向剖视'}]
+      });
+      PRODUCT.chapters[1].title='抽出销轴后观察固定页和活动页的交错轴套';
+      PRODUCT.chapters[1].figure={
+        src:query.get('plate')+'.png',
+        caption:'图1和图2对照。上方观察销轴的退出方向，下方观察中间轴套和两侧轴套的相对位置。'
+      };
+      PRODUCT.chapters[2].text='把销轴沿共同轴线装回，检查固定页和活动页的轴套是否对齐，再转动活动页观察两侧配合。'.repeat(6);
+    `);
+    const starterUrl=pathToFileURL(starter.entry).href, aeroUrl=pathToFileURL(path.join(aero,'index.html')).href;
+    const open=async url=>{
+      await page.goto(url);
+      await page.waitForFunction(()=>window.productStudio?.renderAt || window.productStudioError);
+      assert.equal(await page.evaluate(()=>window.productStudioError),undefined);
+    };
+    const diagnostics=[];
+    function record(sample,size,frame) {
+      const round=value=>Number(value.toFixed(1));
+      diagnostics.push({sample,size,plateBottom:round(frame.plate.bottom),footTop:round(frame.footTop),
+        gap:round(frame.gap),imgRenderHeight:round(frame.imgRenderHeight)});
+    }
+    for(const [width,height,minimum] of [[1600,900,225],[1280,720,170],[960,540,100]]){
+      await page.setViewportSize({width,height});
+      const size=width+'×'+height;
+      for(const [shape,[naturalWidth,naturalHeight]] of Object.entries(shapes)){
+        await open(starterUrl+'?film=1&plate='+shape);
+        const steady=await filmLayout(page,4.5);
+        assertFilmLayout(steady,{width,height,plate:true,minimum});
+        assert.deepEqual([steady.naturalWidth,steady.naturalHeight],[naturalWidth,naturalHeight]);
+        assert.ok(steady.sourceLines>=3 && steady.source.includes('US123456789B2'));
+        assert.ok(steady.captionLines>=2 && steady.captionText.endsWith('相对位置。'));
+        assert.equal(steady.opacity,1);
+        record('starter '+shape,size,steady);
+        if(shape==='horizontal'){
+          const initial=await filmLayout(page,0);
+          assertFilmLayout(initial,{width,height,plate:false});
+          assert.ok(Math.abs(initial.kickerTop-height*.23)<1);
+          const fade=await filmLayout(page,3.2);
+          assertFilmLayout(fade,{width,height,plate:true,minimum});
+          assert.ok(fade.opacity>0 && fade.opacity<1);
+          const transition=await filmLayout(page,3.5);
+          assertFilmLayout(transition,{width,height,plate:true,minimum});
+          assert.match(transition.kicker,/切开轴套观察销轴/);
+          assert.doesNotMatch(steady.kicker,/切开轴套观察销轴/);
+          const hidden=await filmLayout(page,6);
+          assertFilmLayout(hidden,{width,height,plate:false});
+          if(height===540)assert.ok(hidden.kickerTop<initial.kickerTop-12,'long chapter should use the flexible leading space');
+          assert.deepEqual(await filmLayout(page,3.2),fade);
+        }
+      }
+
+      await open(aeroUrl+'?film=1');
+      for(const time of [16,21,32]){
+        const frame=await filmLayout(page,time);
+        const hasPlate=time!==32;
+        // The wide AeroPress drawing can fill the left column before reaching the target height.
+        const columnHeight=hasPlate?(width*.32-2)*frame.naturalHeight/frame.naturalWidth:0;
+        assertFilmLayout(frame,{width,height,plate:hasPlate,minimum:Math.min(minimum,columnHeight*.95)});
+        if(time!==32)record('aeropress '+time+'s',size,frame);
+      }
+    }
+
+    await open(starterUrl+'?film=1&plate=horizontal&longFoot=1');
+    const longFoot=await filmLayout(page,4.5);
+    assertFilmLayout(longFoot,{width:960,height:540,plate:true,minimum:100});
+    assert.equal(longFoot.footLines,2);
+    const ordinaryFoot=diagnostics.find(row=>row.size==='960×540'&&row.sample==='starter horizontal');
+    assert.ok(longFoot.footTop<ordinaryFoot.footTop-10);
+    record('starter two-line footer','960×540',longFoot);
+    t.diagnostic(JSON.stringify(diagnostics));
+
+    for (const url of [starterUrl+'?film=1&plate=horizontal',aeroUrl+'?film=1']){
+      await open(url);
+      await filmLayout(page,url.startsWith(starterUrl)?4.5:21);
+      await page.evaluate(()=>window.productStudio.inspect({mode:'whole',clean:true}));
+      assert.ok(await page.locator('body').evaluate(el=>el.classList.contains('studio-clean')));
+      assert.equal(await page.locator('.viewport').evaluate(el=>getComputedStyle(el).display),'block');
+      for (const selector of ['#filmtext','.filmfoot','.controlpanel'])assert.equal(await page.locator(selector).isVisible(),false);
+    }
+
+    for (const [width,height] of [[390,844],[667,430]]){
+      await page.setViewportSize({width,height});
+      for(const url of [starterUrl,aeroUrl]){
+        await open(url);
+        assert.ok(await page.locator('body').evaluate(el=>!el.classList.contains('film')));
+        assert.equal(await page.locator('.viewport').evaluate(el=>getComputedStyle(el).display),'block');
+        for (const selector of ['#filmtext','.filmfoot'])assert.equal(await page.locator(selector).isVisible(),false);
+        await page.locator('[data-mode="explode"]').click();
+        assert.equal(await page.locator('[data-mode="explode"]').getAttribute('aria-pressed'),'true');
+        assert.equal(await page.locator('html').evaluate(el=>el.scrollWidth),width);
+      }
+    }
+    assert.deepEqual(errors,[]);
+  } finally {await browser.close();}
+});
 
 async function modelPixels(page) {
   const png=await page.locator('#scene').screenshot();
